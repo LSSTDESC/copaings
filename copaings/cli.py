@@ -3,6 +3,7 @@
   python -m copaings <stage> cases/foo.yaml [--tel Euclid] [--task-id N --n-tasks M | --all]
   python -m copaings submit cases/foo.yaml [--from-stage STAGE] [--dry-run]
   python -m copaings compare cases/a.yaml cases/b.yaml --out plots_compare
+  python -m copaings recap cases/foo.yaml          # remake <out_dir>/recap.md (also written after plots)
 
 Array stages read SLURM_ARRAY_TASK_ID when --task-id is not given.
 """
@@ -12,7 +13,7 @@ import os
 from .config import Case
 
 STAGES = ('prep', 'fof', 'eot', 'eot_merge', 'magfit', 'sb', 'sb_merge', 'plots')
-EXTRA_STAGES = ('footprint', 'colorfit')  # not part of the submitted chain
+EXTRA_STAGES = ('footprint', 'colorfit', 'recap')  # not part of the submitted chain (recap also runs after plots)
 ARRAY_STAGES = ('eot', 'sb')
 TEL_STAGES = ('fof', 'eot', 'eot_merge', 'sb')
 
@@ -73,8 +74,12 @@ def run_stage(case, stage, tel=None, task_id=None, n_tasks=None, run_all=False):
     elif stage == 'footprint':
         stages.lsst_footprint(case)
     elif stage == 'plots':
-        from . import plots
-        plots.all_plots(case)
+        from . import plots, recap
+        res = plots.all_plots(case)
+        recap.write_recap(case, res)
+    elif stage == 'recap':
+        from . import recap
+        recap.write_recap(case)
 
 
 def main(argv=None):

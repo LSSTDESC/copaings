@@ -98,7 +98,7 @@ the DP1 ECDFS field (RA 53.13, Dec -28.10); change it with `--ra`, `--dec`, `--r
 | `magfit` | magnitudes of all LSST objects in the Euclid VIS / HST F814W bands (tree on ugrizy + size) | `catalogs/lsst_fit.parquet`, `fit_params.json`, `*_tree.pkl` |
 | `sb` | blending entropy of the objects in groups that are not 1-1 (slurm array) | `sb/*_part_*.parquet` |
 | `sb_merge` | assembles S_b and purity for every LSST object | `lsst_sb.parquet`, `sb/sb_merge_stats.json` |
-| `plots` | standard figures (sky map, group counts, unrecognized fraction, S_b) | `plots/{pdf,png}/*` |
+| `plots` | standard figures (sky map, group counts, unrecognized fraction, S_b) and checks (magnitude fits, 1-1 ellipticities, 2-1 magnitudes and Δm, S_b histogram) | `plots/{pdf,png}/*`, `recap.md` (run summary, remake with `python -m copaings recap <case>`) |
 
 `E` and `H` in the file names stand for Euclid and HST. Group indices are row positions in the `prep` parquet files. All later stages
 read those files, never the butler.
@@ -157,7 +157,7 @@ Only `name` is required; unset fields take the defaults of `copaings/config.py`,
 | `name` | required | case name; outputs go to `<out_root>/<name>/` |
 | `out_root` | `./copaings_runs` | parent folder of all case outputs |
 | `repo`, `collections`, `skymap`, `dataset_type`, `tracts` | DP1 | where the LSST catalog is read; tracts without data are skipped |
-| `lsst_columns` | `{}` | overrides of the butler column names (see `DEFAULT_LSST_COLUMNS`) |
+| `lsst_columns` | `{}` | overrides of the butler column names (see `DEFAULT_LSST_COLUMNS`); `objectId` is always read and kept in `lsst_sb.parquet` |
 | `common_frame_xy` | `true` | rebuild LSST `x`, `y` in one tangent plane (per-tract pixel frames do not agree across tracts) |
 | `telescopes` | `[Euclid, HST]` | true catalogs to use; `[HST]` for a field without Euclid (COSMOS) |
 | `euclid_dir` | Q1 at S3DF | folder of the Euclid tile files `euclid_<release>_mer_final_<tile>.fits` (Q1 or DR1, one release per folder) |

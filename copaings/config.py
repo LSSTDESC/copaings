@@ -7,6 +7,7 @@ import yaml
 # DP1 'object' table column -> internal name. Override in the case yaml (`lsst_columns`)
 # if your DP2 catalog uses different names.
 DEFAULT_LSST_COLUMNS = {
+    'objectId': 'objectId',  # required: always kept in lsst_sb.parquet, to match photo-z / spec-z catalogs
     'ra': 'coord_ra',
     'dec': 'coord_dec',
     'x': 'i_centroid_x',
