@@ -58,6 +58,24 @@ class Case:
     lsst_columns : dict
         Overrides of the butler column names, ``{internal_name: butler_name}``. Defaults are in
         `DEFAULT_LSST_COLUMNS`.
+    source : {'butler', 'mdet'}, default 'butler'
+        Where the LSST catalog comes from: the butler object table, or lsst-mdet (metadetection) patch files.
+    mdet_dir : str
+        Root of the lsst-mdet outputs, with files ``<mdet_dir>/<tract:05d>/<tract:05d>-<patch:05d>-mdet.fits``
+        (source ``'mdet'`` only; `tracts` selects the tracts, `mdet_patches` optionally the patches).
+    mdet_patches : list of int
+        Patches to read in every tract (tests); empty = all patches that have an output file.
+    mdet_step : str, default 'ns'
+        Metacal step whose objects are matched (``ns``, ``1p``, ``1m``, ``2p``, ``2m``). The detections of the sheared
+        steps are the same objects to within a few percent, so ``ns`` is the natural choice.
+    mdet_selection : {'primary', 'shape', 'des_y6', 'none'}, default 'primary'
+        Rows of the step that enter the matching: ``is_primary`` (removes the cell-overlap duplicates) is always required;
+        ``'primary'`` also requires ``flags == 0``; ``'shape'`` also ``g_flags == 0`` (a shape exists, no other cut); ``'des_y6'`` = the shear-catalog selection (see `catalogs.mdet_keep`);
+        ``'none'`` = every primary row.
+    tree_from : str
+        Output directory of another case whose VIS / F814 trees are reused in `magfit` instead of training new ones
+        (``<tree_from>/catalogs/{euclid,hst}_tree.pkl``). Use it for the sheared mdet steps: the same predictor for every
+        step, so that differences in S_b between steps come from the shear and not from retraining.
     lsst_pixel_scale : float, default 0.2
         LSST pixel scale [arcsec/pixel].
     common_frame_xy : bool, default True
@@ -105,7 +123,13 @@ class Case:
     name: str
     out_root: str = './copaings_runs'
 
-    # --- LSST catalog (butler)
+    # --- LSST catalog: butler object table, or lsst-mdet patch files (source='mdet')
+    source: str = 'butler'
+    mdet_dir: str = ''
+    mdet_patches: list = field(default_factory=list)
+    mdet_step: str = 'ns'
+    mdet_selection: str = 'primary'
+    tree_from: str = ''  # reuse the magnitude trees of another case (out_dir of that case)
     repo: str = '/repo/dp1'
     collections: str = 'LSSTComCam/DP1'
     skymap: str = 'lsst_cells_v1'
@@ -183,7 +207,12 @@ class Case:
         unknown = set(d) - known
         if unknown:
             raise ValueError(f'unknown keys in {path}: {sorted(unknown)}')
-        return cls(**d)
+        case = cls(**d)
+        if case.source not in ('butler', 'mdet'):
+            raise ValueError("source must be 'butler' or 'mdet'")
+        if case.source == 'mdet' and not case.mdet_dir:
+            raise ValueError("source 'mdet' needs mdet_dir")
+        return case
 
     # ---- derived
     @property

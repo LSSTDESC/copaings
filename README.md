@@ -38,6 +38,20 @@ Group indices are row positions in the `prep` parquet files; all later stages re
 
 `purity_*` follows the same rule (1, -1) but can still be NaN for objects whose LSST second moments are undefined.
 
+## Metadetection catalogs
+
+With `source: mdet` the LSST catalog is read from [lsst-mdet](https://github.com/esheldon/lsst-mdet) patch files instead of the butler (`cases/mdet_example.yaml`); every other stage is unchanged.
+`prep` takes the objects of one metacal step (`mdet_step`, default `ns`), restricted by `is_primary` (always: removes the cell-overlap duplicates) and by `mdet_selection`: `primary` (also `flags == 0`), `shape` (also `g_flags == 0`, so every ellipse is defined; no S/N or size cut, so that objects dropped later by the shear cuts still count as neighbours; the recommended choice), `des_y6` (the shear-catalog cuts: `shape` plus S/N > 10, T/psf_T > 0.5, T < 20, mfrac < 0.1, |r-i| and |i-z| < 5, r < 26.5, i < 24.7, z < 25.6) or `none` (primary rows only).
+
+What is different from the butler catalog:
+
+* **Moments.** The fit gives no observed second moments, so they are rebuilt for the reconvolved image: the exp-model galaxy (`T`, `g1`, `g2`, distortion `2g/(1+g^2)`) plus the round target PSF (`psf_T`). `psf_fwhm_i` is the FWHM of that target PSF, so the size-over-PSF feature of the magnitude tree refers to the reconvolved image. Objects with a failed shape get NaN moments.
+* **Fluxes.** The exp-model fluxes in r, i, z stand in for the cModel fluxes; u, g, y do not exist (the tree drops those features automatically). The VIS / F814 trees are retrained on each case, so they are not comparable one-to-one with the butler ones.
+* **Blendedness** is NaN, so the blendedness plots are empty.
+* **Identification.** `lsst_sb.parquet` keeps `tract_id`, `patch`, `cell_i`, `cell_j`, `obj_id` (ids are per cell) to join S_b back to the mdet files; the mdet quantities are in `mdet_*` columns.
+* **Area and footprints** are computed from the object positions (`occupied_area`, convex hulls), as for the butler catalogs; the cell cuts of the rerun cases leave holes that the convex-hull footprint flags do not see.
+* Needs `rustfits` (LSST stack) to read the files.
+
 ## Install
 
 ```bash

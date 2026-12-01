@@ -1,0 +1,24 @@
+# Matching of lsst-mdet (metadetection) catalogs to Euclid and HST: same stages as the butler cases, only prep differs.
+# Needs the LSST stack for `rustfits` (reads the lsst-mdet patch files). See "Metadetection catalogs" in the README.
+name: mdet_baseline_v2
+out_root: ./copaings_runs
+
+source: mdet
+mdet_dir: /sdf/scratch/users/c/cdoux/mdet_runs/baseline   # <mdet_dir>/<tract:05d>/<tract:05d>-<patch:05d>-mdet.fits
+tracts: [4636, 4637, 4638, 4847, 4848, 4849, 4850, 5061, 5062, 5063, 5064, 5279, 5280, 5281]
+mdet_patches: []            # all finished patches; e.g. [44, 45, 54, 55] for a test
+mdet_step: ns               # metacal step to match
+mdet_selection: shape       # shape (recommended: is_primary, flags == 0, g_flags == 0, no other cut) | primary | des_y6 | none
+
+linking_length: 3.0
+mag_cut: 35
+euclid_region: auto
+eot_dense_max: 0
+n_eot_tasks: 100
+n_sb_tasks: 100
+
+setup_cmd: "source /sdf/group/rubin/sw/w_latest/loadLSST.bash && setup lsst_distrib"
+partition: milano
+account: "rubin:developers"
+mem: 32G
+mem_fof: 64G
