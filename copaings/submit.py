@@ -109,7 +109,7 @@ class _Submitter:
 STAGE_ORDER = ('prep', 'fof', 'eot', 'eot_merge', 'magfit', 'sb', 'sb_merge', 'plots')
 
 
-def submit(case: Case, dry_run=False, from_stage='prep', skip=(), after=()):
+def submit(case: Case, dry_run=False, from_stage='prep', skip=(), after=(), presentation=False):
     """Write and submit the slurm job chain of a case.
 
     The chain is ``prep`` -> ``fof`` -> ``eot`` array -> ``eot_merge`` (one of each of the last three per survey) ->
@@ -128,6 +128,8 @@ def submit(case: Case, dry_run=False, from_stage='prep', skip=(), after=()):
         Stages to leave out.
     after : sequence of str, optional
         Extra job ids that the first `eot` jobs must wait for.
+    presentation : bool, default False
+        The `plots` job makes every figure variant (``plots --presentation``).
 
     Raises
     ------
@@ -177,4 +179,7 @@ def submit(case: Case, dry_run=False, from_stage='prep', skip=(), after=()):
     if run('sb_merge'):
         merge = go(_script(case, 'sbmerge', f'sb_merge {arg}', case.time_short), after=deps(*sb_ids))
     if run('plots'):
-        go(_script(case, 'plots', f'plots {arg}', case.time_short), after=deps(merge))
+        plots_command = f'plots {arg}'
+        if presentation:
+            plots_command += ' --presentation'
+        go(_script(case, 'plots', plots_command, case.time_short), after=deps(merge))

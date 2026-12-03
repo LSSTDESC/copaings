@@ -88,7 +88,7 @@ def label_inside_colorbar(cax, label="Count", fontsize=12, y=0.5):
         Vertical position of the label centre in the bar (0 = bottom, 1 = top).
     """
     cax.text(
-        0.45,
+        0.5,
         y,
         label,
         ha="center",
@@ -156,6 +156,7 @@ def top_colorbar(
     cbar = fig.colorbar(mappable, cax=cax, orientation="horizontal")
     cax.xaxis.set_ticks_position(side)
     cax.xaxis.set_label_position(side)
+    cax.tick_params(axis="x", which="both", direction="out")  # inward ticks would cross the label inside the bar
     if label:
         label_inside_colorbar(cax, label, fontsize, y=label_y)
     return cbar

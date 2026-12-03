@@ -181,6 +181,56 @@ def compute_error_on_fraction(x, y):
     return err
 
 
+def compute_wilson_error(x, y, confidence=0.6827):
+    """Wilson binomial error bars on a fraction ``x / y`` (asymmetric).
+
+    Used by `fraction_per_bin` instead of `compute_error_on_fraction`: ``x`` is a subset of ``y``, so the fraction is
+    binomial. To go back, call `compute_error_on_fraction` in `fraction_per_bin` and delete this function; the
+    plotting code handles both shapes (see `_error_band`).
+
+    Parameters
+    ----------
+    x, y : array_like
+        Numerator and denominator counts (``x <= y``).
+    confidence : float, default 0.6827
+        Confidence level of the interval (1 sigma).
+
+    Returns
+    -------
+    numpy.ndarray
+        Shape (2, n): distances from the fraction down to the lower bound and up to the upper bound, ready for
+        ``errorbar(yerr=...)``. NaN where `y` is 0.
+    """
+    from astropy.stats import binom_conf_interval
+
+    x = np.asarray(x, int)
+    y = np.asarray(y, int)
+    err = np.full((2, len(y)), np.nan)
+    has_objects = y > 0
+    if not has_objects.any():
+        return err
+
+    k = x[has_objects]
+    n = y[has_objects]
+    low, high = binom_conf_interval(k, n, confidence_level=confidence, interval="wilson")
+    fraction = k / n
+    err[0, has_objects] = fraction - low
+    err[1, has_objects] = high - fraction
+    return err
+
+
+def _error_band(f, e):
+    """Lower and upper ends of the error bars, for ``fill_between``.
+
+    `e` is either symmetric (one value per bin, `compute_error_on_fraction`) or asymmetric (shape (2, n),
+    `compute_wilson_error`).
+    """
+    e = np.asarray(e)
+    if e.ndim == 2:
+        return f - e[0], f + e[1]
+    return f - e, f + e
+
+
 class Results:
     """Everything the plots need, loaded from the output directory of a case.
 
@@ -356,13 +406,14 @@ def fraction_per_bin(values, flag, bins):
     fraction : numpy.ndarray
         ``N(flag) / N`` per bin (NaN in empty bins).
     error : numpy.ndarray
-        Error from `compute_error_on_fraction`.
+        Wilson error, shape (2, n_bins): down and up (see `compute_wilson_error`).
     """
     n_total, _ = np.histogram(values, bins)
     n_selected, _ = np.histogram(values[flag], bins)
     with np.errstate(divide="ignore", invalid="ignore"):
         fraction = n_selected / n_total
-    error = compute_error_on_fraction(n_selected, n_total)
+    # Wilson binomial interval; old symmetric error: compute_error_on_fraction(n_selected, n_total)
+    error = compute_wilson_error(n_selected, n_total)
     return fraction, error
 
 
@@ -421,8 +472,8 @@ def _sky_axes(ax, dec):
     """Common look of the sky maps: equal sky scale in ra and dec, labels."""
     # 1 deg of RA and of Dec equally long on the sky
     ax.set_aspect(1 / np.cos(np.deg2rad(np.median(dec))))
-    ax.set_xlabel("ra [deg]")
-    ax.set_ylabel("dec [deg]")
+    ax.set_xlabel("RA [deg]")
+    ax.set_ylabel("Dec [deg]")
 
 
 @styled
@@ -661,6 +712,72 @@ def sky_two_panel(
     res.save(fig, name)
 
 
+def _one_sided_sizes(ra, dec, linking_length):
+    """Sizes of the FoF groups of one catalog alone (unit-sphere chord, as ``friendly.FoF_matching``).
+
+    Parameters
+    ----------
+    ra, dec : numpy.ndarray
+        Positions [deg].
+    linking_length : float
+        [arcsec].
+
+    Returns
+    -------
+    numpy.ndarray
+        Number of objects in each group.
+    """
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    from scipy.spatial import cKDTree
+
+    n = len(ra)
+    if n == 0:
+        return np.zeros(0, int)
+    ra_rad = np.deg2rad(ra)
+    dec_rad = np.deg2rad(dec)
+    points = np.column_stack(
+        [np.cos(dec_rad) * np.cos(ra_rad), np.cos(dec_rad) * np.sin(ra_rad), np.sin(dec_rad)]
+    )
+    chord = 2 * np.sin(np.deg2rad(linking_length / 3600) / 2)
+    pairs = cKDTree(points).query_pairs(chord, output_type="ndarray")
+    graph = coo_matrix((np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])), shape=(n, n))
+    _, label = connected_components(graph, directed=False)
+    return np.bincount(label)
+
+
+def _unmatched_group_sizes(res, tel):
+    """Sizes of the true-only and LSST-only groups of a survey.
+
+    Objects inside the common footprint that belong to no group (after the ellipse test) are linked with FoF among
+    themselves, each catalog alone, with the linking length of the case.
+
+    Parameters
+    ----------
+    res : Results
+    tel : {'Euclid', 'HST'}
+
+    Returns
+    -------
+    true_sizes, lsst_sizes : numpy.ndarray
+        Number of objects in each true-only / LSST-only group.
+    """
+    lsst_in_group = np.zeros(len(res.lsst), bool)
+    true_in_group = np.zeros(len(res.trues[tel]), bool)
+    for g in res.groups[tel]:
+        true_in_group[g[0]] = True
+        lsst_in_group[g[1]] = True
+    lsst_free = res.lsst[f"in_{tel.lower()}_footprint"].values.astype(bool) & ~lsst_in_group
+    true_free = res.trues[tel]["in_lsst_footprint"].values.astype(bool) & ~true_in_group
+
+    ll = res.case.linking_length
+    lsst = res.lsst[lsst_free]
+    true = res.trues[tel][true_free]
+    true_sizes = _one_sided_sizes(true["ra"].values, true["dec"].values, ll)
+    lsst_sizes = _one_sided_sizes(lsst["ra"].values, lsst["dec"].values, ll)
+    return true_sizes, lsst_sizes
+
+
 @styled
 def detect_counts(
     res,
@@ -671,12 +788,15 @@ def detect_counts(
     cell_fontsize=11,
     cell_fontfamily="sans-serif",
     show_counts=False,
+    zero_start=False,
     name="group_size_matrix",
 ):
     """Figure of the number of groups as a function of (true objects, LSST objects).
 
     One colour-coded matrix per survey with the percentage of groups in each cell (and their number with
-    `show_counts`), and one colour bar with 'Count' written inside it.
+    `show_counts`), and one colour bar with 'Count' written inside it. Percentages are of all the groups of the
+    survey (>= 1 true and >= 1 LSST object, also those bigger than the grid), as in ``recap.md``: the cells with more
+    true than LSST objects add up to the recap's unrecognized-blend fraction, minus the groups too big to show.
 
     * ``layout='horizontal'``: panels side by side, rows = LSST objects, columns = true objects, colour bar on top.
     * ``layout='vertical'`` (as in ``dp2_cut_circle.ipynb``): panels stacked, rows = true objects, columns = LSST
@@ -698,6 +818,10 @@ def detect_counts(
         Font family of the cell text.
     show_counts : bool, default False
         Also write the number of groups at the bottom of each cell.
+    zero_start : bool, default False
+        Axes start at 0: add the true-only and LSST-only groups, made by FoF among the unmatched objects of the
+        common footprint (see `_unmatched_group_sizes`). Their cells show the number of groups only: they are not
+        in the percentages.
     name : str, default 'group_size_matrix'
         Output file name in the plot directory.
     """
@@ -719,7 +843,14 @@ def detect_counts(
             n_lsst = len(g[1])
             if n_true <= max_true and n_lsst <= max_lsst:
                 m[n_true, n_lsst] += 1
-        m = m[1:, 1:]  # no empty side: groups have at least one object of each
+        if zero_start:
+            true_sizes, lsst_sizes = _unmatched_group_sizes(res, tel)
+            true_sizes = true_sizes[true_sizes <= max_true]
+            lsst_sizes = lsst_sizes[lsst_sizes <= max_lsst]
+            m[:, 0] += np.bincount(true_sizes, minlength=max_true + 1)
+            m[0, :] += np.bincount(lsst_sizes, minlength=max_lsst + 1)
+        else:
+            m = m[1:, 1:]  # no empty side: groups have at least one object of each
         if vertical:
             mats.append(m)  # rows = true objects
         else:
@@ -760,16 +891,19 @@ def detect_counts(
         tel = res.tels[i]
         m = mats[i]
         im = a.matshow(m, norm=mpl.colors.LogNorm(vmin=vmin, vmax=vmax), cmap=BLUE_CMAP)
-        total = m.sum()
+        # % of all real groups (>= 1 object on each side), also those too big for the grid, as in recap.md;
+        # 0-detection groups (zero_start) are never in the total
+        total = len(res.groups[tel])
         n_rows, n_cols = m.shape
+        first = 0 if zero_start else 1  # number of objects of the first row / column
         for row in range(n_rows):
             for col in range(n_cols):
                 if vertical:
-                    n_true = row
-                    n_lsst = col
+                    n_true = row + first
+                    n_lsst = col + first
                 else:
-                    n_true = col
-                    n_lsst = row
+                    n_true = col + first
+                    n_lsst = row + first
                 if highlight and n_lsst < n_true:  # more true than LSST objects
                     a.add_patch(
                         plt.Rectangle(
@@ -782,7 +916,16 @@ def detect_counts(
                             lw=1.5,
                         )
                     )
-                if m[row, col] > 0:
+                if m[row, col] > 0 and (n_true == 0 or n_lsst == 0):
+                    # true-only / LSST-only groups: not real groups, number only
+                    a.text(
+                        col,
+                        row,
+                        f"{m[row, col]:,}",
+                        fontsize=0.7 * cell_fontsize,
+                        **font,
+                    )
+                elif m[row, col] > 0:
                     a.text(
                         col,
                         row,
@@ -800,9 +943,9 @@ def detect_counts(
                             **bottom_font,
                         )
         a.set_xticks(range(n_cols))
-        a.set_xticklabels(range(1, n_cols + 1))
+        a.set_xticklabels(range(first, n_cols + first))
         a.set_yticks(range(n_rows))
-        a.set_yticklabels(range(1, n_rows + 1))
+        a.set_yticklabels(range(first, n_rows + first))
         if vertical:
             a.set_ylabel(f"Detected {tel} objects")
             a.xaxis.set_label_position("top")
@@ -824,7 +967,7 @@ def detect_counts(
             )
         )
         ax[0].legend(loc="lower left")
-    # 'Count' written inside the bar, white with a black outline (horizontal: 0.1 below the bar centre)
+    # 'Count' written in the middle of the bar, white with a black outline
     h = 0.22 / fig.get_figheight()  # bar 0.22 inch tall whatever the number of panels
     if vertical:
         side = "bottom"
@@ -833,7 +976,7 @@ def detect_counts(
     else:
         side = "top"
         pad = 0.0
-        label_y = 0.4
+        label_y = 0.5
     cbar = top_colorbar(
         fig,
         im,
@@ -883,7 +1026,8 @@ def unrecog_vs_mag(res, surface_density=False, also_fof_only=False, name=None):
             curves.append((res.fof_groups[tel], "-", f'{tel} (FoF({ll:g}"))'))
         for groups, ls, label in curves:
             f, e = unrecog_fraction(groups, res.lsst)
-            ax[1].fill_between(binsc, f - e, f + e, alpha=0.1, color=COLORS[tel])
+            low, high = _error_band(f, e)
+            ax[1].fill_between(binsc, low, high, alpha=0.1, color=COLORS[tel])
             ax[1].errorbar(
                 binsc,
                 f,
@@ -980,7 +1124,7 @@ def sb_curve(res, tel, thr=0.2, bins=None, min_count=30):
     n, _ = np.histogram(res.lsst["i_cModel_mag"].values[idx], bins)
     too_few = n < min_count
     f[too_few] = np.nan
-    e[too_few] = np.nan
+    e[..., too_few] = np.nan
     return centres, f, e, n
 
 
@@ -1006,7 +1150,8 @@ def sb_vs_mag(res, thresholds=(0.0, 0.2), name="high_sb_fraction_vs_imag"):
             else:
                 ls, marker, ms, alpha, fill_alpha = "-", "*", 9, 1, 0.4
             f, e = _sb_fraction(res, tel, "i_cModel_mag", bins, thr)
-            plt.fill_between(binsc, f - e, f + e, alpha=fill_alpha, color=COLORS[tel])
+            low, high = _error_band(f, e)
+            plt.fill_between(binsc, low, high, alpha=fill_alpha, color=COLORS[tel])
             plt.errorbar(
                 binsc,
                 f,
@@ -1016,7 +1161,7 @@ def sb_vs_mag(res, thresholds=(0.0, 0.2), name="high_sb_fraction_vs_imag"):
                 ms=ms,
                 alpha=alpha,
                 color=COLORS[tel],
-                label=rf"{tel} $S_b > {thr}$",
+                label=rf"{tel} $S_\mathrm{{b}} > {thr}$",
             )
     plt.xlabel(r"LSST $i$-mag", fontsize=18)
     plt.ylabel("Fraction of LSST objects", fontsize=18)
@@ -1064,7 +1209,8 @@ def mag_and_sb_vs_mag(
     for tel in res.tels:
         for thr, marker, ms, alpha, fill in curve_styles:
             f, e = _sb_fraction(res, tel, "i_cModel_mag", bins, thr)
-            ax[1].fill_between(binsc, f - e, f + e, alpha=fill, color=COLORS[tel], lw=0)
+            low, high = _error_band(f, e)
+            ax[1].fill_between(binsc, low, high, alpha=fill, color=COLORS[tel], lw=0)
             ax[1].errorbar(
                 binsc,
                 f,
@@ -1077,8 +1223,58 @@ def mag_and_sb_vs_mag(
                 capsize=0,
                 elinewidth=1,
             )
-    ax[1].plot([], [], ls="--", marker="o", color="k", ms=6, label=rf"$S_b > {lo:g}$")
-    ax[1].plot([], [], ls="--", marker="s", color="k", ms=6, label=rf"$S_b > {hi:g}$")
+    ax[1].plot([], [], ls="--", marker="o", color="k", ms=6, label=rf"$S_\mathrm{{b}} > {lo:g}$")
+    ax[1].plot([], [], ls="--", marker="s", color="k", ms=6, label=rf"$S_\mathrm{{b}} > {hi:g}$")
+    ax[1].legend(loc="upper left")
+    ax[1].set_ylabel("Fraction of LSST objects")
+    ax[1].set_xlabel(r"LSST $i$-mag")
+    ax[1].set_xlim(18.5, 28.2)
+    _fraction_ylim(ax[1])
+    _no_top_tick_label(ax[1])
+    ax[1].grid(alpha=0.3)
+    res.save(fig, name)
+
+
+@styled
+def mag_and_sb_gt0_vs_mag(res, thr=0.0, name="mag_and_sb_gt0_fraction_vs_imag"):
+    """Same figure as `mag_and_sb_vs_mag`, with only the ``S_b > thr`` curves, opaque; the bottom legend shows the threshold in black.
+
+    Parameters
+    ----------
+    res : Results
+    thr : float, default 0.0
+        Entropy threshold of the curves.
+    name : str, default 'mag_and_sb_gt0_fraction_vs_imag'
+        Output file name in the plot directory.
+    """
+    bins = np.arange(18.25, 29.1, 0.5)
+    binsc = 0.5 * (bins[:-1] + bins[1:])
+    fig, ax = plt.subplots(2, 1, sharex=True, figsize=(8, 8))
+    fig.subplots_adjust(hspace=0)
+
+    _mag_hist_panel(res, ax[0])
+    ax[0].legend(fontsize=15, loc="upper left")
+    # its 0 would sit on the bottom panel's top label
+    ax[0].yaxis.set_major_locator(mpl.ticker.MaxNLocator(prune="lower"))
+
+    for tel in res.tels:
+        f, e = _sb_fraction(res, tel, "i_cModel_mag", bins, thr)
+        low, high = _error_band(f, e)
+        ax[1].fill_between(binsc, low, high, alpha=0.15, color=COLORS[tel], lw=0)
+        ax[1].errorbar(
+            binsc,
+            f,
+            yerr=e,
+            ls="--",
+            marker="o",
+            ms=5,
+            color=COLORS[tel],
+            alpha=1.0,
+            capsize=0,
+            elinewidth=1,
+        )
+    # threshold in the legend, in black (colours already give the survey in the top panel)
+    ax[1].plot([], [], ls="--", marker="o", color="k", ms=6, label=rf"$S_\mathrm{{b}} > {thr:g}$")
     ax[1].legend(loc="upper left")
     ax[1].set_ylabel("Fraction of LSST objects")
     ax[1].set_xlabel(r"LSST $i$-mag")
@@ -1173,7 +1369,7 @@ def true_mag_fit_check(res, lim=(17, 30.5), bins=100, name="true_mag_fit_check")
             label="Count",
             height=0.25 / fig.get_figheight(),
             pad=0.0,
-            label_y=0.4,
+            label_y=0.5,
         )
         cbar.ax.xaxis.set_minor_locator(mpl.ticker.NullLocator())
     res.save(fig, name)
@@ -1216,7 +1412,8 @@ def sb_vs_blendedness(
             else:
                 ls, marker, ms, alpha = "-", "*", 9, 1
             f, e = _sb_fraction(res, tel, col, edges, thr, mask)
-            plt.fill_between(centers, f - e, f + e, alpha=0.05, color=COLORS[tel])
+            low, high = _error_band(f, e)
+            plt.fill_between(centers, low, high, alpha=0.05, color=COLORS[tel])
             plt.errorbar(
                 centers,
                 f,
@@ -1226,7 +1423,7 @@ def sb_vs_blendedness(
                 ms=ms,
                 alpha=alpha,
                 color=COLORS[tel],
-                label=rf"{tel} $S_b > {thr}$",
+                label=rf"{tel} $S_\mathrm{{b}} > {thr}$",
             )
     plt.axvline(HSC_BLENDEDNESS_CUT, ls="--", c="k", label="HSC cut")
     plt.xlabel(_blendedness_label(col))
@@ -1286,7 +1483,7 @@ def sb_hist2d_blendedness(res, col="i_blendedness", name="sb_vs_blendedness_hist
         )
         a.set_title(t)
         a.set_xlabel(_blendedness_label(col))
-    ax[0].set_ylabel("$S_b$")
+    ax[0].set_ylabel(r"$S_\mathrm{b}$")
     fig.colorbar(im, ax=ax, pad=0, label="Counts")
     res.save(fig, name)
 
@@ -1343,27 +1540,359 @@ def sb_euclid_vs_hst(res, mag_max=23.5, name="sb_euclid_vs_hst_hist2d"):
         cmap=BLUE_CMAP,
     )
     plt.axline((0, 0), slope=1, color="red")
-    plt.xlabel("Euclid $S_b$")
-    plt.ylabel("HST $S_b$")
+    plt.xlabel(r"Euclid $S_\mathrm{b}$")
+    plt.ylabel(r"HST $S_\mathrm{b}$")
     plt.colorbar(pad=0.001, label="Count")
     res.save(fig, name)
 
 
-def all_plots(case):
-    """Make the standard figures of a case.
+# ----------------------------------------------------------------------------- verification plots
+# Checks of the matching, as in dp2_unrecog_bl.ipynb: shapes of the 1-1 pairs, magnitudes of the 2-1 groups, S_b values.
+
+
+def _groups_of_size(groups, n_true, n_lsst):
+    """Groups with exactly `n_true` true objects and `n_lsst` LSST objects.
+
+    Parameters
+    ----------
+    groups : list
+        Groups ``[true_indices, lsst_indices]``.
+    n_true, n_lsst : int
+
+    Returns
+    -------
+    list
+        The matching groups, in their original order.
+    """
+    out = []
+    for g in groups:
+        if len(g[0]) == n_true and len(g[1]) == n_lsst:
+            out.append(g)
+    return out
+
+
+def _true_mag_as_i(res, tel, rows):
+    """Magnitudes of true objects (Euclid VIS, HST F814W) converted to LSST i with the saved linear relation.
+
+    Parameters
+    ----------
+    res : Results
+    tel : {'Euclid', 'HST'}
+    rows : sequence of int
+        Rows of the true catalog.
+
+    Returns
+    -------
+    numpy.ndarray
+    """
+    slope, intercept = res.params[f"{tel.lower()}_to_i"]
+    mag = (
+        res.trues[tel][TRUE_MAG[tel]].values[np.asarray(rows, dtype=int)].astype(float)
+    )
+    return slope * mag + intercept
+
+
+def _row_colorbar(fig, ax_row, im):
+    """One vertical colour bar for a row of panels, labelled 'Count'."""
+    cbar = fig.colorbar(
+        im, ax=list(ax_row), orientation="vertical", fraction=0.05, pad=0.01
+    )
+    cbar.set_label("Count")
+    return cbar
+
+
+@styled
+def ellipticity_check(res, name="ellipticity_check_11"):
+    """Ellipticity of the 1-1 pairs: LSST against the true catalog, as in ``dp2_unrecog_bl.ipynb``.
+
+    One row per survey, one column per quantity (``|e|``, ``e1``, ``e2``), density of the pairs with the 1:1 line. One
+    colour scale per row.
+
+    Parameters
+    ----------
+    res : Results
+    name : str, default 'ellipticity_check_11'
+        Output file name in the plot directory.
+
+    Notes
+    -----
+    The columns are compared as stored, like in the notebook, and the definitions differ: LSST uses the moments
+    distortion ``(Ixx - Iyy) / (Ixx + Iyy)`` of the PSF-convolved image (``|e| = (1 - q^2) / (1 + q^2)``, q = b/a);
+    Euclid and HST use ``1 - b/a`` of the deconvolved / space shapes, with their own angle convention for e1, e2.
+    A perfect match is therefore not on the 1:1 line.
+    """
+    cols = ["ellipticity", "e1", "e2"]
+    titles = {"ellipticity": "$|e|$", "e1": "$e_1$", "e2": "$e_2$"}
+    edges = np.arange(-1, 1.01, 0.05)
+
+    n_tel = len(res.tels)
+    fig, ax = plt.subplots(n_tel, 3, figsize=(18, 5.5 * n_tel), squeeze=False)
+    fig.subplots_adjust(wspace=0.25, hspace=0.25)
+    for row, tel in enumerate(res.tels):
+        pairs = _groups_of_size(res.groups[tel], 1, 1)
+        true_rows = []
+        lsst_rows = []
+        for g in pairs:
+            true_rows.append(g[0][0])
+            lsst_rows.append(g[1][0])
+
+        # common colour scale of the row
+        vmax = 2
+        values = {}
+        for col in cols:
+            x = res.lsst[col].values[lsst_rows].astype(float)
+            y = res.trues[tel][col].values[true_rows].astype(float)
+            ok = np.isfinite(x) & np.isfinite(y)
+            values[col] = (x[ok], y[ok])
+            counts, _, _ = np.histogram2d(x[ok], y[ok], bins=edges)
+            if counts.max() > vmax:
+                vmax = counts.max()
+        norm = mpl.colors.LogNorm(vmin=1, vmax=vmax)
+
+        for k, col in enumerate(cols):
+            a = ax[row, k]
+            x, y = values[col]
+            counts, xedges, yedges, im = a.hist2d(
+                x, y, bins=edges, norm=norm, cmap=BLUE_CMAP, cmin=1, rasterized=True
+            )
+            a.axline((0, 0), slope=1, color="r", lw=0.9)
+            if col == "ellipticity":
+                a.set_xlim(-0.05, 1)
+                a.set_ylim(-0.05, 1)
+            a.set_aspect("equal")
+            a.grid(alpha=0.3)
+            a.set_xlabel(f"{_lsst_label(res.case)} {titles[col]}")
+            a.set_ylabel(f"{_true_label(res.case, tel)} {titles[col]}")
+            if row == 0:
+                a.set_title(titles[col])
+        _row_colorbar(fig, ax[row], im)
+        ax[row, 0].text(
+            0.04,
+            0.96,
+            f"{len(pairs):,} 1-1 groups",
+            transform=ax[row, 0].transAxes,
+            ha="left",
+            va="top",
+            fontsize=13,
+        )
+    res.save(fig, name)
+
+
+@styled
+def mag_check_21(res, name="mag_check_21"):
+    """Magnitudes in the 2-1 groups (two true objects, one LSST object), as in ``dp2_unrecog_bl.ipynb``.
+
+    One row per survey. Left: brightest true object of the group against the LSST i magnitude; right: faintest one.
+    True magnitudes are converted to LSST i with the saved linear relation (``<tel>_to_i`` of ``fit_params.json``).
+    One colour scale per row, 1:1 line in red. If LSST sees the blend of the two, the LSST magnitude is brighter than
+    both: the brightest object sits close to the line, the faintest above it.
+
+    Parameters
+    ----------
+    res : Results
+    name : str, default 'mag_check_21'
+        Output file name in the plot directory.
+    """
+    n_tel = len(res.tels)
+    fig, ax = plt.subplots(n_tel, 2, figsize=(14, 6 * n_tel), squeeze=False)
+    fig.subplots_adjust(wspace=0.2, hspace=0.25)
+    for row, tel in enumerate(res.tels):
+        groups = _groups_of_size(res.groups[tel], 2, 1)
+        lsst_mag = []
+        bright = []
+        faint = []
+        for g in groups:
+            mags = _true_mag_as_i(res, tel, g[0])
+            if not np.all(np.isfinite(mags)):
+                continue
+            lsst_mag.append(res.lsst["i_cModel_mag"].values[g[1][0]])
+            bright.append(mags.min())
+            faint.append(mags.max())
+        lsst_mag = np.array(lsst_mag, dtype=float)
+        bright = np.array(bright)
+        faint = np.array(faint)
+        ok = np.isfinite(lsst_mag)
+
+        vmax = 2
+        for y in (bright, faint):
+            counts, _, _ = np.histogram2d(lsst_mag[ok], y[ok], bins=IMAG_BINS)
+            if counts.max() > vmax:
+                vmax = counts.max()
+        norm = mpl.colors.LogNorm(vmin=1, vmax=vmax)
+
+        band = TRUE_BAND[tel]
+        for k, (y, which) in enumerate([(bright, "Brightest"), (faint, "Faintest")]):
+            a = ax[row, k]
+            counts, xedges, yedges, im = a.hist2d(
+                lsst_mag[ok],
+                y[ok],
+                bins=IMAG_BINS,
+                norm=norm,
+                cmap=BLUE_CMAP,
+                cmin=1,
+                rasterized=True,
+            )
+            a.axline((IMAG_BINS[0], IMAG_BINS[0]), slope=1, color="r", lw=0.9)
+            a.set_aspect("equal")
+            a.grid(alpha=0.3)
+            a.set_xlabel(rf"{_lsst_label(res.case)} $i$-mag")
+            a.set_ylabel(rf"{which} {_true_label(res.case, tel)} galaxy, {band} to $i$")
+            if row == 0:
+                a.set_title(f"{which} true galaxy of the 2-1 groups")
+        _row_colorbar(fig, ax[row], im)
+        ax[row, 0].text(
+            0.04,
+            0.96,
+            f"{int(ok.sum()):,} 2-1 groups",
+            transform=ax[row, 0].transAxes,
+            ha="left",
+            va="top",
+            fontsize=13,
+        )
+    res.save(fig, name)
+
+
+@styled
+def delta_mag_21(res, dmag_max=3.6, dmag_step=0.3, name="delta_mag_21"):
+    """Magnitude difference of the two true objects of the 2-1 groups versus the LSST i magnitude.
+
+    As in ``dp2_unrecog_bl.ipynb``: one panel per survey, ``|m1 - m2|`` of the two true objects (converted to LSST i)
+    against the i magnitude of the LSST object. Small differences are the blends of two galaxies of similar
+    brightness, the ones that bias LSST most.
+
+    Parameters
+    ----------
+    res : Results
+    dmag_max, dmag_step : float, default 3.6, 0.3
+        Range and bin width of the magnitude difference.
+    name : str, default 'delta_mag_21'
+        Output file name in the plot directory.
+    """
+    dmag_bins = np.arange(0.0, dmag_max + 1e-9, dmag_step)
+    n_tel = len(res.tels)
+    fig, ax = plt.subplots(
+        n_tel, 1, figsize=(10, 5.5 * n_tel), squeeze=False, sharex=True
+    )
+    ax = ax[:, 0]
+    fig.subplots_adjust(hspace=0.08)
+    for a, tel in zip(ax, res.tels):
+        groups = _groups_of_size(res.groups[tel], 2, 1)
+        lsst_mag = []
+        dmag = []
+        for g in groups:
+            mags = _true_mag_as_i(res, tel, g[0])
+            m_lsst = res.lsst["i_cModel_mag"].values[g[1][0]]
+            if np.all(np.isfinite(mags)) and np.isfinite(m_lsst):
+                lsst_mag.append(m_lsst)
+                dmag.append(abs(mags[0] - mags[1]))
+        counts, xedges, yedges, im = a.hist2d(
+            lsst_mag,
+            dmag,
+            bins=(IMAG_BINS, dmag_bins),
+            norm=mpl.colors.LogNorm(),
+            cmap=BLUE_CMAP,
+            cmin=1,
+            rasterized=True,
+        )
+        a.set_ylabel(rf"$|\Delta m|$ of the 2 {_true_label(res.case, tel)} galaxies")
+        a.grid(alpha=0.3)
+        a.text(
+            0.02,
+            0.95,
+            f"{len(dmag):,} 2-1 groups",
+            transform=a.transAxes,
+            ha="left",
+            va="top",
+            fontsize=13,
+        )
+        cbar = fig.colorbar(im, ax=a, fraction=0.05, pad=0.01)
+        cbar.set_label("Count")
+    ax[-1].set_xlabel(rf"{_lsst_label(res.case)} $i$-mag")
+    res.save(fig, name)
+
+
+@styled
+def sb_hist(res, name="sb_hist"):
+    """Distribution of the blending entropy, one curve per survey, as in ``dp2_unrecog_bl.ipynb``.
+
+    Only computed values (S_b >= 0, groups other than 1-1 and the 1-1 objects at 0) are used; NaN is left out (see
+    the ``sb_flag_<tel>`` columns). Dotted lines at ln(n), the entropy of n equal contributions.
+
+    Parameters
+    ----------
+    res : Results
+    name : str, default 'sb_hist'
+        Output file name in the plot directory.
+    """
+    bins = np.linspace(0, 2.0, 101)
+    fig = plt.figure(figsize=(8, 5))
+    for tel in res.tels:
+        sb = res.lsst[f"blending_entropy_{tel}"].values.astype(float)
+        sb = sb[np.isfinite(sb) & (sb >= 0)]
+        plt.hist(
+            sb,
+            bins=bins,
+            density=True,
+            histtype="step",
+            lw=2,
+            log=True,
+            color=COLORS[tel],
+            label=_true_label(res.case, tel),
+        )
+    for n in range(2, 7):
+        plt.axvline(np.log(n), ls=":", c="k", lw=1)
+    plt.xlim(-0.2, bins[-1])
+    plt.xlabel(r"$S_\mathrm{b}$")
+    plt.ylabel("Density")
+    plt.legend(loc="upper right")
+    res.save(fig, name)
+
+
+def all_plots(case, presentation=False):
+    """Make the figures of a case.
+
+    By default only the main figures and the checks are made: the sky maps (``sky_map_surveys``,
+    ``sky_map_two_panel``), ``group_size_matrix_with_counts``, ``unrec_fraction_vs_imag``,
+    ``mag_and_high_sb_fraction_vs_imag``, ``sb_vs_blendedness_hist2d``, ``sb_hist`` and the check / verification
+    figures (``true_mag_fit_check``, ``ellipticity_check_11``, ``mag_check_21``, ``delta_mag_21``).
 
     Parameters
     ----------
     case : Case
         A case whose stages have all run. The figures are written to ``<out_dir>/plots``.
+    presentation : bool, default False
+        Also make every variant of the figures (other sky maps, group size matrix layouts, surface density, S_b
+        thresholds, blendedness profiles, Euclid vs HST S_b).
+
+    Returns
+    -------
+    Results
+        The loaded outputs (reused by `recap.write_recap`).
     """
     res = Results(case)
-    sky_map(res)
-    sky_scatter(res)
+
+    # main figures
     sky_two_panel(res)
     sky_surveys(res)
-    detect_counts(res, name="group_size_matrix")
     detect_counts(res, show_counts=True, name="group_size_matrix_with_counts")
+    unrecog_vs_mag(res)
+    mag_and_sb_vs_mag(res)
+    sb_hist2d_blendedness(res)
+    sb_hist(res)
+
+    # check and verification plots
+    true_mag_fit_check(res)
+    ellipticity_check(res)
+    mag_check_21(res)
+    delta_mag_21(res)
+
+    if not presentation:
+        return res
+
+    # presentation: every variant
+    sky_map(res)
+    sky_scatter(res)
+    detect_counts(res, name="group_size_matrix")
     detect_counts(res, layout="vertical", name="group_size_matrix_vertical")
     detect_counts(
         res,
@@ -1371,15 +1900,20 @@ def all_plots(case):
         show_counts=True,
         name="group_size_matrix_vertical_with_counts",
     )
-    unrecog_vs_mag(res)
+    detect_counts(res, zero_start=True, name="group_size_matrix_zero_start")
+    detect_counts(
+        res,
+        zero_start=True,
+        show_counts=True,
+        name="group_size_matrix_zero_start_with_counts",
+    )
     unrecog_vs_mag(res, surface_density=True)
     sb_vs_mag(res)
-    mag_and_sb_vs_mag(res)
-    true_mag_fit_check(res)
+    mag_and_sb_gt0_vs_mag(res)
     sb_vs_blendedness(res)
     sb_vs_blendedness(res, mag_max=23.5)
-    sb_hist2d_blendedness(res)
     sb_euclid_vs_hst(res)
+    return res
 
 
 # categorical slots 1-5 of the reference palette (light mode); adjacent-pair validated in that order
@@ -1453,7 +1987,7 @@ def compare_sb(cases, out_dir, labels=None, thr=0.2, results=None, min_count=MIN
             a.errorbar(
                 binsc[keep],
                 f[keep],
-                yerr=e[keep],
+                yerr=e[..., keep],
                 color=CASE_COLORS[k],
                 marker=CASE_MARKERS[k],
                 ms=6,
@@ -1499,7 +2033,7 @@ def compare_sb(cases, out_dir, labels=None, thr=0.2, results=None, min_count=MIN
             a.spines[sp].set_color(INK_MUTED)
     _fraction_ylim(ax[0])  # y shared by both panels
     ax[0].set_ylabel(
-        rf"Fraction of blends with $S_b > {thr:g}$", fontsize=13, color=INK
+        rf"Fraction of blends with $S_\mathrm{{b}} > {thr:g}$", fontsize=13, color=INK
     )
     for a in ax[1:]:
         a.tick_params(left=False)
