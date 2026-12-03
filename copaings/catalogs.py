@@ -190,15 +190,16 @@ def lsst_all_radec(case, raw=None):
     Returns
     -------
     pandas.DataFrame
-        Columns ``ra``, ``dec`` [deg] of the extended objects (``i_extendedness == 1``, as in `build_lsst`).
+        Columns ``ra``, ``dec`` [deg] of the objects that are not point sources (``i_extendedness != 0``, NaN kept, as in
+        `build_lsst`).
     """
     cols = case.columns
     names = {cols[k]: k for k in ("ra", "dec", "i_extendedness")}
     if raw is None:
         raw = fetch_lsst_raw(case, columns=list(names))
     df = raw[list(names)].rename(columns=names)
-    df = df[df["i_extendedness"] == 1]
-    return pd.DataFrame({"ra": df["ra"].values, "dec": df["dec"].values})
+    df = df[df['i_extendedness'] != 0]
+    return pd.DataFrame({'ra': df['ra'].values, 'dec': df['dec'].values})
 
 
 # internal names that may legitimately be absent from the butler table (DP2 has no per-object pixel centroid / i_fwhm)
@@ -215,7 +216,7 @@ OPTIONAL_LSST = (
 def build_lsst(case, raw):
     """Build the LSST catalog used by the pipeline from the raw butler table.
 
-    Renames the columns to the internal names, drops point sources (``i_extendedness != 1``), computes the PSF size,
+    Renames the columns to the internal names, drops point sources (``i_extendedness == 0``; NaN is kept), computes the PSF size,
     the ellipticity, the cModel magnitudes in ugrizy and, by default, the pixel positions in a common tangent plane.
     Columns that may legitimately be absent (``x``, ``y``, ``psf_fwhm_i_from_butler``, u, z and y fluxes) become NaN.
 
@@ -269,7 +270,10 @@ def build_lsst(case, raw):
     sigma = np.sqrt((ixx + iyy) * case.lsst_pixel_scale**2 / 2)
     df["psf_fwhm_i"] = 2 * np.sqrt(2 * np.log(2)) * sigma  # arcsec
 
-    df = df[df["i_extendedness"] == 1].reset_index(drop=True)  # drop point sources
+    # Drop point sources (i_extendedness == 0). Keep the rows where it is NaN: in DP2 the i-band extendedness is NaN
+    # for about 8% of the objects at i = 22-25, mostly large galaxies whose unforced i-band centroid ended more than
+    # 1 pixel from the detection peak (SdssCentroid maxDistToPeak), which flags the PSF flux and so the extendedness.
+    df = df[df['i_extendedness'] != 0].reset_index(drop=True)
     if has_xy:
         df["x_tract"], df["y_tract"] = df["x"], df["y"]
     if case.common_frame_xy or not has_xy:
