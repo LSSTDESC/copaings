@@ -1,7 +1,8 @@
 """Command line entry point.
 
   python -m copaings <stage> cases/foo.yaml [--tel Euclid] [--task-id N --n-tasks M | --all]
-  python -m copaings submit cases/foo.yaml [--from-stage STAGE] [--dry-run]
+  python -m copaings plots cases/foo.yaml [--presentation]   # --presentation: every figure variant
+  python -m copaings submit cases/foo.yaml [--from-stage STAGE] [--dry-run] [--presentation]
   python -m copaings compare cases/a.yaml cases/b.yaml --out plots_compare
   python -m copaings recap cases/foo.yaml          # remake <out_dir>/recap.md (also written after plots)
 
@@ -18,7 +19,7 @@ ARRAY_STAGES = ('eot', 'sb')
 TEL_STAGES = ('fof', 'eot', 'eot_merge', 'sb')
 
 
-def run_stage(case, stage, tel=None, task_id=None, n_tasks=None, run_all=False):
+def run_stage(case, stage, tel=None, task_id=None, n_tasks=None, run_all=False, presentation=False):
     """Run one pipeline stage for a case.
 
     For the array stages (`eot`, `sb`) the slice is taken from `task_id`, from ``SLURM_ARRAY_TASK_ID``, or all slices
@@ -37,6 +38,8 @@ def run_stage(case, stage, tel=None, task_id=None, n_tasks=None, run_all=False):
         Number of slices; default is `n_eot_tasks` or `n_sb_tasks` of the case.
     run_all : bool, default False
         Run all slices of an array stage serially (small tests, notebooks).
+    presentation : bool, default False
+        `plots`: make every figure variant, not only the main figures and the checks.
 
     Raises
     ------
@@ -48,7 +51,7 @@ def run_stage(case, stage, tel=None, task_id=None, n_tasks=None, run_all=False):
         n_tasks = n_tasks or (case.n_eot_tasks if stage == 'eot' else case.n_sb_tasks)
         if run_all:  # interactive: run every slice one after the other
             for i in range(n_tasks):
-                run_stage(case, stage, tel, task_id=i, n_tasks=n_tasks)
+                run_stage(case, stage, tel, task_id=i, n_tasks=n_tasks, presentation=presentation)
             return
         if task_id is None:
             if 'SLURM_ARRAY_TASK_ID' not in os.environ:
@@ -75,7 +78,7 @@ def run_stage(case, stage, tel=None, task_id=None, n_tasks=None, run_all=False):
         stages.lsst_footprint(case)
     elif stage == 'plots':
         from . import plots, recap
-        res = plots.all_plots(case)
+        res = plots.all_plots(case, presentation=presentation)
         recap.write_recap(case, res)
     elif stage == 'recap':
         from . import recap
@@ -104,6 +107,8 @@ def main(argv=None):
     ap.add_argument('--after', default='', help='submit: comma-separated job ids the first jobs must also wait for')
     ap.add_argument('--dry-run', action='store_true', help='submit: only write the sbatch scripts')
     ap.add_argument('--out', default='plots_compare', help='compare: output dir')
+    ap.add_argument('--presentation', action='store_true',
+                    help='plots / submit: make every figure variant, not only the main figures and the checks')
     a = ap.parse_args(argv)
 
     if a.stage == 'compare':
@@ -114,11 +119,11 @@ def main(argv=None):
     if a.stage == 'submit':
         from . import submit
         submit.submit(case, dry_run=a.dry_run, from_stage=a.from_stage, skip=tuple(x for x in a.skip_stages.split(',') if x),
-                      after=tuple(x for x in a.after.split(',') if x))
+                      after=tuple(x for x in a.after.split(',') if x), presentation=a.presentation)
         return
     if a.stage in TEL_STAGES and not a.tel:
         ap.error(f'{a.stage} needs --tel')
-    run_stage(case, a.stage, a.tel, a.task_id, a.n_tasks, run_all=a.all)
+    run_stage(case, a.stage, a.tel, a.task_id, a.n_tasks, run_all=a.all, presentation=a.presentation)
 
 
 if __name__ == '__main__':

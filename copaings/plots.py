@@ -181,6 +181,56 @@ def compute_error_on_fraction(x, y):
     return err
 
 
+def compute_wilson_error(x, y, confidence=0.6827):
+    """Wilson binomial error bars on a fraction ``x / y`` (asymmetric).
+
+    Used by `fraction_per_bin` instead of `compute_error_on_fraction`: ``x`` is a subset of ``y``, so the fraction is
+    binomial. To go back, call `compute_error_on_fraction` in `fraction_per_bin` and delete this function; the
+    plotting code handles both shapes (see `_error_band`).
+
+    Parameters
+    ----------
+    x, y : array_like
+        Numerator and denominator counts (``x <= y``).
+    confidence : float, default 0.6827
+        Confidence level of the interval (1 sigma).
+
+    Returns
+    -------
+    numpy.ndarray
+        Shape (2, n): distances from the fraction down to the lower bound and up to the upper bound, ready for
+        ``errorbar(yerr=...)``. NaN where `y` is 0.
+    """
+    from astropy.stats import binom_conf_interval
+
+    x = np.asarray(x, int)
+    y = np.asarray(y, int)
+    err = np.full((2, len(y)), np.nan)
+    has_objects = y > 0
+    if not has_objects.any():
+        return err
+
+    k = x[has_objects]
+    n = y[has_objects]
+    low, high = binom_conf_interval(k, n, confidence_level=confidence, interval="wilson")
+    fraction = k / n
+    err[0, has_objects] = fraction - low
+    err[1, has_objects] = high - fraction
+    return err
+
+
+def _error_band(f, e):
+    """Lower and upper ends of the error bars, for ``fill_between``.
+
+    `e` is either symmetric (one value per bin, `compute_error_on_fraction`) or asymmetric (shape (2, n),
+    `compute_wilson_error`).
+    """
+    e = np.asarray(e)
+    if e.ndim == 2:
+        return f - e[0], f + e[1]
+    return f - e, f + e
+
+
 class Results:
     """Everything the plots need, loaded from the output directory of a case.
 
@@ -356,13 +406,14 @@ def fraction_per_bin(values, flag, bins):
     fraction : numpy.ndarray
         ``N(flag) / N`` per bin (NaN in empty bins).
     error : numpy.ndarray
-        Error from `compute_error_on_fraction`.
+        Wilson error, shape (2, n_bins): down and up (see `compute_wilson_error`).
     """
     n_total, _ = np.histogram(values, bins)
     n_selected, _ = np.histogram(values[flag], bins)
     with np.errstate(divide="ignore", invalid="ignore"):
         fraction = n_selected / n_total
-    error = compute_error_on_fraction(n_selected, n_total)
+    # Wilson binomial interval; old symmetric error: compute_error_on_fraction(n_selected, n_total)
+    error = compute_wilson_error(n_selected, n_total)
     return fraction, error
 
 
@@ -975,7 +1026,8 @@ def unrecog_vs_mag(res, surface_density=False, also_fof_only=False, name=None):
             curves.append((res.fof_groups[tel], "-", f'{tel} (FoF({ll:g}"))'))
         for groups, ls, label in curves:
             f, e = unrecog_fraction(groups, res.lsst)
-            ax[1].fill_between(binsc, f - e, f + e, alpha=0.1, color=COLORS[tel])
+            low, high = _error_band(f, e)
+            ax[1].fill_between(binsc, low, high, alpha=0.1, color=COLORS[tel])
             ax[1].errorbar(
                 binsc,
                 f,
@@ -1072,7 +1124,7 @@ def sb_curve(res, tel, thr=0.2, bins=None, min_count=30):
     n, _ = np.histogram(res.lsst["i_cModel_mag"].values[idx], bins)
     too_few = n < min_count
     f[too_few] = np.nan
-    e[too_few] = np.nan
+    e[..., too_few] = np.nan
     return centres, f, e, n
 
 
@@ -1098,7 +1150,8 @@ def sb_vs_mag(res, thresholds=(0.0, 0.2), name="high_sb_fraction_vs_imag"):
             else:
                 ls, marker, ms, alpha, fill_alpha = "-", "*", 9, 1, 0.4
             f, e = _sb_fraction(res, tel, "i_cModel_mag", bins, thr)
-            plt.fill_between(binsc, f - e, f + e, alpha=fill_alpha, color=COLORS[tel])
+            low, high = _error_band(f, e)
+            plt.fill_between(binsc, low, high, alpha=fill_alpha, color=COLORS[tel])
             plt.errorbar(
                 binsc,
                 f,
@@ -1156,7 +1209,8 @@ def mag_and_sb_vs_mag(
     for tel in res.tels:
         for thr, marker, ms, alpha, fill in curve_styles:
             f, e = _sb_fraction(res, tel, "i_cModel_mag", bins, thr)
-            ax[1].fill_between(binsc, f - e, f + e, alpha=fill, color=COLORS[tel], lw=0)
+            low, high = _error_band(f, e)
+            ax[1].fill_between(binsc, low, high, alpha=fill, color=COLORS[tel], lw=0)
             ax[1].errorbar(
                 binsc,
                 f,
@@ -1171,6 +1225,56 @@ def mag_and_sb_vs_mag(
             )
     ax[1].plot([], [], ls="--", marker="o", color="k", ms=6, label=rf"$S_\mathrm{{b}} > {lo:g}$")
     ax[1].plot([], [], ls="--", marker="s", color="k", ms=6, label=rf"$S_\mathrm{{b}} > {hi:g}$")
+    ax[1].legend(loc="upper left")
+    ax[1].set_ylabel("Fraction of LSST objects")
+    ax[1].set_xlabel(r"LSST $i$-mag")
+    ax[1].set_xlim(18.5, 28.2)
+    _fraction_ylim(ax[1])
+    _no_top_tick_label(ax[1])
+    ax[1].grid(alpha=0.3)
+    res.save(fig, name)
+
+
+@styled
+def mag_and_sb_gt0_vs_mag(res, thr=0.0, name="mag_and_sb_gt0_fraction_vs_imag"):
+    """Same figure as `mag_and_sb_vs_mag`, with only the ``S_b > thr`` curves, opaque; the bottom legend shows the threshold in black.
+
+    Parameters
+    ----------
+    res : Results
+    thr : float, default 0.0
+        Entropy threshold of the curves.
+    name : str, default 'mag_and_sb_gt0_fraction_vs_imag'
+        Output file name in the plot directory.
+    """
+    bins = np.arange(18.25, 29.1, 0.5)
+    binsc = 0.5 * (bins[:-1] + bins[1:])
+    fig, ax = plt.subplots(2, 1, sharex=True, figsize=(8, 8))
+    fig.subplots_adjust(hspace=0)
+
+    _mag_hist_panel(res, ax[0])
+    ax[0].legend(fontsize=15, loc="upper left")
+    # its 0 would sit on the bottom panel's top label
+    ax[0].yaxis.set_major_locator(mpl.ticker.MaxNLocator(prune="lower"))
+
+    for tel in res.tels:
+        f, e = _sb_fraction(res, tel, "i_cModel_mag", bins, thr)
+        low, high = _error_band(f, e)
+        ax[1].fill_between(binsc, low, high, alpha=0.15, color=COLORS[tel], lw=0)
+        ax[1].errorbar(
+            binsc,
+            f,
+            yerr=e,
+            ls="--",
+            marker="o",
+            ms=5,
+            color=COLORS[tel],
+            alpha=1.0,
+            capsize=0,
+            elinewidth=1,
+        )
+    # threshold in the legend, in black (colours already give the survey in the top panel)
+    ax[1].plot([], [], ls="--", marker="o", color="k", ms=6, label=rf"$S_\mathrm{{b}} > {thr:g}$")
     ax[1].legend(loc="upper left")
     ax[1].set_ylabel("Fraction of LSST objects")
     ax[1].set_xlabel(r"LSST $i$-mag")
@@ -1308,7 +1412,8 @@ def sb_vs_blendedness(
             else:
                 ls, marker, ms, alpha = "-", "*", 9, 1
             f, e = _sb_fraction(res, tel, col, edges, thr, mask)
-            plt.fill_between(centers, f - e, f + e, alpha=0.05, color=COLORS[tel])
+            low, high = _error_band(f, e)
+            plt.fill_between(centers, low, high, alpha=0.05, color=COLORS[tel])
             plt.errorbar(
                 centers,
                 f,
@@ -1743,13 +1848,21 @@ def sb_hist(res, name="sb_hist"):
     res.save(fig, name)
 
 
-def all_plots(case):
-    """Make the standard figures of a case.
+def all_plots(case, presentation=False):
+    """Make the figures of a case.
+
+    By default only the main figures and the checks are made: the sky maps (``sky_map_surveys``,
+    ``sky_map_two_panel``), ``group_size_matrix_with_counts``, ``unrec_fraction_vs_imag``,
+    ``mag_and_high_sb_fraction_vs_imag``, ``sb_vs_blendedness_hist2d``, ``sb_hist`` and the check / verification
+    figures (``true_mag_fit_check``, ``ellipticity_check_11``, ``mag_check_21``, ``delta_mag_21``).
 
     Parameters
     ----------
     case : Case
         A case whose stages have all run. The figures are written to ``<out_dir>/plots``.
+    presentation : bool, default False
+        Also make every variant of the figures (other sky maps, group size matrix layouts, surface density, S_b
+        thresholds, blendedness profiles, Euclid vs HST S_b).
 
     Returns
     -------
@@ -1757,12 +1870,29 @@ def all_plots(case):
         The loaded outputs (reused by `recap.write_recap`).
     """
     res = Results(case)
-    sky_map(res)
-    sky_scatter(res)
+
+    # main figures
     sky_two_panel(res)
     sky_surveys(res)
-    detect_counts(res, name="group_size_matrix")
     detect_counts(res, show_counts=True, name="group_size_matrix_with_counts")
+    unrecog_vs_mag(res)
+    mag_and_sb_vs_mag(res)
+    sb_hist2d_blendedness(res)
+    sb_hist(res)
+
+    # check and verification plots
+    true_mag_fit_check(res)
+    ellipticity_check(res)
+    mag_check_21(res)
+    delta_mag_21(res)
+
+    if not presentation:
+        return res
+
+    # presentation: every variant
+    sky_map(res)
+    sky_scatter(res)
+    detect_counts(res, name="group_size_matrix")
     detect_counts(res, layout="vertical", name="group_size_matrix_vertical")
     detect_counts(
         res,
@@ -1777,20 +1907,12 @@ def all_plots(case):
         show_counts=True,
         name="group_size_matrix_zero_start_with_counts",
     )
-    unrecog_vs_mag(res)
     unrecog_vs_mag(res, surface_density=True)
     sb_vs_mag(res)
-    mag_and_sb_vs_mag(res)
-    true_mag_fit_check(res)
+    mag_and_sb_gt0_vs_mag(res)
     sb_vs_blendedness(res)
     sb_vs_blendedness(res, mag_max=23.5)
-    sb_hist2d_blendedness(res)
     sb_euclid_vs_hst(res)
-    # verification plots
-    ellipticity_check(res)
-    mag_check_21(res)
-    delta_mag_21(res)
-    sb_hist(res)
     return res
 
 
@@ -1865,7 +1987,7 @@ def compare_sb(cases, out_dir, labels=None, thr=0.2, results=None, min_count=MIN
             a.errorbar(
                 binsc[keep],
                 f[keep],
-                yerr=e[keep],
+                yerr=e[..., keep],
                 color=CASE_COLORS[k],
                 marker=CASE_MARKERS[k],
                 ms=6,
