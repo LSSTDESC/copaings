@@ -1,42 +1,45 @@
 """Per-case configuration and on-disk layout."""
+
 import os
 from dataclasses import dataclass, field, fields
 
 import yaml
 
-# DP1 'object' table column -> internal name. Override in the case yaml (`lsst_columns`)
-# if your DP2 catalog uses different names.
 DEFAULT_LSST_COLUMNS = {
-    'ra': 'coord_ra',
-    'dec': 'coord_dec',
-    'x': 'i_centroid_x',
-    'y': 'i_centroid_y',
-    'Ixx_pixel_i': 'i_ixx',
-    'Iyy_pixel_i': 'i_iyy',
-    'Ixy_pixel_i': 'i_ixy',
-    'psf_ixx': 'i_ixxPSF',
-    'psf_iyy': 'i_iyyPSF',
-    'psf_fwhm_i_from_butler': 'i_fwhm',
-    'i_cModelFlux': 'i_cModelFlux',
-    'i_cModelFluxErr': 'i_cModelFluxErr',
-    'i_blendedness': 'i_blendedness',
-    'i_extendedness': 'i_extendedness',
-    'r_cModelFlux': 'r_cModelFlux',
-    'r_cModelFluxErr': 'r_cModelFluxErr',
-    'r_blendedness': 'r_blendedness',
-    'u_cModelFlux': 'u_cModelFlux',
-    'z_cModelFlux': 'z_cModelFlux',
-    'y_cModelFlux': 'y_cModelFlux',
-    'g_cModelFlux': 'g_cModelFlux',
-    'g_cModelFluxErr': 'g_cModelFluxErr',
-    'g_blendedness': 'g_blendedness',
+    "objectId": "objectId",
+    "ra": "coord_ra",
+    "dec": "coord_dec",
+    "x": "i_centroid_x",
+    "y": "i_centroid_y",
+    "Ixx_pixel_i": "i_ixx",
+    "Iyy_pixel_i": "i_iyy",
+    "Ixy_pixel_i": "i_ixy",
+    "psf_ixx": "i_ixxPSF",
+    "psf_iyy": "i_iyyPSF",
+    "psf_fwhm_i_from_butler": "i_fwhm",
+    "i_cModelFlux": "i_cModelFlux",
+    "i_cModelFluxErr": "i_cModelFluxErr",
+    "i_blendedness": "i_blendedness",
+    "i_extendedness": "i_extendedness",
+    "r_cModelFlux": "r_cModelFlux",
+    "r_cModelFluxErr": "r_cModelFluxErr",
+    "r_blendedness": "r_blendedness",
+    "u_cModelFlux": "u_cModelFlux",
+    "z_cModelFlux": "z_cModelFlux",
+    "y_cModelFlux": "y_cModelFlux",
+    "g_cModelFlux": "g_cModelFlux",
+    "g_cModelFluxErr": "g_cModelFluxErr",
+    "g_blendedness": "g_blendedness",
 }
 
 # Options that no longer exist, ignored so that old case files still load. fast_eot: the slow overlap test was
 # removed; fast_sb_mc: the fast Monte Carlo overlap area is now part of friendly.
-_REMOVED_KEYS = ('fast_eot', 'fast_sb_mc')
+_REMOVED_KEYS = ("fast_eot", "fast_sb_mc")
 
-TELESCOPES = ('Euclid', 'HST')  # name of the "true" catalogs; initial is used in file names
+TELESCOPES = (
+    "Euclid",
+    "HST",
+)
 
 
 @dataclass
@@ -116,25 +119,29 @@ class Case:
     """
 
     name: str
-    out_root: str = './copaings_runs'
+    out_root: str = "./copaings_runs"
 
     # --- LSST catalog (butler)
-    repo: str = '/repo/dp1'
-    collections: str = 'LSSTComCam/DP1'
-    skymap: str = 'lsst_cells_v1'
-    dataset_type: str = 'object'
+    repo: str = "/repo/dp1"
+    collections: str = "LSSTComCam/DP1"
+    skymap: str = "lsst_cells_v1"
+    dataset_type: str = "object"
     tracts: list = field(default_factory=lambda: [5063])
-    lsst_columns: dict = field(default_factory=dict)  # partial overrides of DEFAULT_LSST_COLUMNS
+    lsst_columns: dict = field(
+        default_factory=dict
+    )  # partial overrides of DEFAULT_LSST_COLUMNS
     lsst_pixel_scale: float = 0.2  # arcsec / pix
     # Recompute x, y in one tangent plane from ra/dec (per-tract pixel frames are inconsistent across tracts).
     # The original per-tract values are kept as x_tract, y_tract.
     common_frame_xy: bool = True
 
     # --- external catalogs
-    euclid_dir: str = '/sdf/group/rubin/shared/euclid/q1/catalogs'
-    hst_file: str = '/sdf/data/rubin/shared/hst/ecdfs/hlsp_hlf_hst_60mas_goodss_v2.1_catalog.fits'
+    euclid_dir: str = "/sdf/group/rubin/shared/euclid/q1/catalogs"
+    hst_file: str = (
+        "/sdf/data/rubin/shared/hst/ecdfs/hlsp_hlf_hst_60mas_goodss_v2.1_catalog.fits"
+    )
     # Format of hst_file: 'hlf_goodss' (ECDFS) or 'cosmos_acs' (COSMOS ACS F814W, Leauthaud+07)
-    hst_catalog: str = 'hlf_goodss'
+    hst_catalog: str = "hlf_goodss"
     # HST footprint: an LSST object is in it if an HST galaxy lies within this distance [arcsec]. HST fields are jagged,
     # so their convex hull includes sky with no HST data. 0 = convex hull, like Euclid.
     hst_footprint_radius: float = 5.0
@@ -148,7 +155,7 @@ class Case:
     # Which Euclid tiles to read: 'auto' = all tiles with a file that contain LSST objects (no crop) for Q1
     # healpix-named files, every file of euclid_dir otherwise (DR1); 'all' = every file of euclid_dir;
     # 'notebook' = the six hand-picked ECDFS tiles cropped to a ~2.5 deg2 box (first version of this code).
-    euclid_region: str = 'auto'
+    euclid_region: str = "auto"
 
     # --- selection / matching
     linking_length: float = 2.0  # arcsec
@@ -165,26 +172,38 @@ class Case:
     n_sb_tasks: int = 100
 
     # --- slurm (used by `submit`)
-    setup_cmd: str = ''  # full LSST stack, used by `prep` (butler): 'source .../loadLSST.bash && setup lsst_distrib'
+    setup_cmd: str = (
+        ""  # full LSST stack, used by `prep` (butler): 'source .../loadLSST.bash && setup lsst_distrib'
+    )
     # Every other stage only needs numpy/pandas/scipy/friendly: skip the slow `setup lsst_distrib` (many `eups list`
     # calls on a shared filesystem). Default: the part of setup_cmd before the first '&&'.
-    setup_cmd_light: str = ''
-    partition: str = 'milano'
-    account: str = ''
-    exclude_nodes: list = field(default_factory=list)  # e.g. ['sdfmilan256'] to avoid a bad node
-    mem: str = '32G'
-    mem_fof: str = ''  # FoF holds LSST + Euclid catalogs and a KD-tree in one process; default = mem
-    time_short: str = '01:00:00'
-    time_long: str = '12:00:00'
+    setup_cmd_light: str = ""
+    partition: str = "milano"
+    account: str = ""
+    exclude_nodes: list = field(
+        default_factory=list
+    )  # e.g. ['sdfmilan256'] to avoid a bad node
+    mem: str = "32G"
+    mem_fof: str = (
+        ""  # FoF holds LSST + Euclid catalogs and a KD-tree in one process; default = mem
+    )
+    time_short: str = "01:00:00"
+    time_long: str = "12:00:00"
 
     def __post_init__(self):
         """Check the options that later stages rely on."""
         unknown = [t for t in self.telescopes if t not in TELESCOPES]
         if unknown or not self.telescopes:
-            raise ValueError(f'telescopes must be a non-empty subset of {list(TELESCOPES)}, got {self.telescopes}')
-        self.telescopes = [t for t in TELESCOPES if t in self.telescopes]  # fixed order: Euclid, HST
-        if self.hst_catalog not in ('hlf_goodss', 'cosmos_acs'):
-            raise ValueError(f"hst_catalog must be 'hlf_goodss' or 'cosmos_acs', got {self.hst_catalog!r}")
+            raise ValueError(
+                f"telescopes must be a non-empty subset of {list(TELESCOPES)}, got {self.telescopes}"
+            )
+        self.telescopes = [
+            t for t in TELESCOPES if t in self.telescopes
+        ]  # fixed order: Euclid, HST
+        if self.hst_catalog not in ("hlf_goodss", "cosmos_acs"):
+            raise ValueError(
+                f"hst_catalog must be 'hlf_goodss' or 'cosmos_acs', got {self.hst_catalog!r}"
+            )
 
     @classmethod
     def from_yaml(cls, path):
@@ -206,12 +225,16 @@ class Case:
         """
         with open(path) as f:
             d = yaml.safe_load(f) or {}
-        for key in _REMOVED_KEYS:  # options that no longer exist; ignored so that old case.yaml files still load
+        for (
+            key
+        ) in (
+            _REMOVED_KEYS
+        ):  # options that no longer exist; ignored so that old case.yaml files still load
             d.pop(key, None)
         known = {f.name for f in fields(cls)}
         unknown = set(d) - known
         if unknown:
-            raise ValueError(f'unknown keys in {path}: {sorted(unknown)}')
+            raise ValueError(f"unknown keys in {path}: {sorted(unknown)}")
         return cls(**d)
 
     # ---- derived
@@ -236,7 +259,7 @@ class Case:
             `setup_cmd_light` if set, else the part of `setup_cmd` before the first ``&&`` (typically only sourcing
             ``loadLSST.bash``, skipping the slow ``setup lsst_distrib``).
         """
-        return self.setup_cmd_light or self.setup_cmd.split('&&')[0].strip()
+        return self.setup_cmd_light or self.setup_cmd.split("&&")[0].strip()
 
     @property
     def columns(self):
@@ -299,7 +322,7 @@ def initial(tel_name):
 
 
 # Column of the LSST catalog holding the LSST magnitude expressed in each true survey's band
-TRUE_MAG_COL_IN_LSST = {'Euclid': 'vis_mag', 'HST': 'F814_MAG'}
+TRUE_MAG_COL_IN_LSST = {"Euclid": "vis_mag", "HST": "F814_MAG"}
 # Column of the true catalog holding its own magnitude
-TRUE_MAG_COL = {'Euclid': 'vis_mag', 'HST': 'F814_MAG'}
-TRUE_MAGERR_COL = {'Euclid': 'vis_magErr', 'HST': 'F814_MAGERR'}
+TRUE_MAG_COL = {"Euclid": "vis_mag", "HST": "F814_MAG"}
+TRUE_MAGERR_COL = {"Euclid": "vis_magErr", "HST": "F814_MAGERR"}
