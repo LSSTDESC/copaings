@@ -588,6 +588,13 @@ def build_euclid(case, lsst):
         ``position_angle_true`` [deg], ``size_true`` and ``size_minor_true`` (semi-major / semi-minor axis [arcsec]),
         ``ellipticity``, ``e1``, ``e2``, ``vis_flux`` and ``vis_fluxErr`` (1-FWHM aperture flux [nJy]), ``vis_mag``,
         ``vis_magErr``, ``is_extended``.
+
+    Notes
+    -----
+    ``position_angle_true`` = ``POSITION_ANGLE`` (east of north) + 90 is the angle of the major axis from +x to +y in the
+    frame of the LSST ``x``, ``y`` (x towards decreasing RA, y towards +Dec), the frame of the LSST pixel moments:
+    ``e1``, ``e2`` are comparable with the LSST ones, and the overlap test and the S_b graphs draw the ellipse at that
+    angle (checked against the moments measured on DP2 coadd pixels: median difference 1-2 deg).
     """
     files = euclid_files(case)
     pix = [
@@ -682,6 +689,7 @@ def build_hst(case):
         ``dec`` [deg], ``size_true`` and ``size_minor_true`` (semi-major / semi-minor axis [arcsec]),
         ``position_angle_true`` [deg], ``ellipticity``, ``e1``, ``e2``, ``F814_FLUX`` and ``F814_FLUXERR`` [nJy],
         ``F814_MAG``, ``F814_MAGERR``, plus ``class_star``, ``flux_radius`` and ``fwhm_image`` (HLF also ``x``, ``y``).
+        ``position_angle_true`` (-theta of SExtractor) is in the same convention as for Euclid (see `build_euclid`).
     """
     df = (
         _read_hst_cosmos_acs(case.hst_file)
