@@ -20,6 +20,29 @@ import friendly.entropy as entropy  # noqa: E402
 import friendly.graphs as graphs  # noqa: E402
 
 
+def friendly_true_cat(true_cat):
+    """True catalog with ``position_angle_true`` rewritten so that friendly draws the true ellipses at the right angle.
+
+    In copaings ``position_angle_true`` is the angle of the major axis in the frame of the LSST ``x``, ``y`` (from +x,
+    towards decreasing RA, to +y, towards +Dec): Euclid ``POSITION_ANGLE + 90``, HST ``-theta``. friendly's
+    ``deg2pix`` converts it with ``theta = 270 - position_angle_true`` (the convention of its DC2 truth catalogs), which
+    would draw the mirror image of every true ellipse. Storing ``270 - angle`` gives the angle back.
+
+    Parameters
+    ----------
+    true_cat : pandas.DataFrame
+        True catalog with ``position_angle_true`` [deg].
+
+    Returns
+    -------
+    pandas.DataFrame
+        Shallow copy of `true_cat` with a new ``position_angle_true`` column; `true_cat` is not modified.
+    """
+    out = true_cat.copy(deep=False)
+    out['position_angle_true'] = 270.0 - np.mod(true_cat['position_angle_true'].to_numpy(dtype=float), 180)
+    return out
+
+
 def group_sb(group, true_cat, obs_cat, link_type='ellipse'):
     """Blending entropy and purity of the LSST objects of one group.
 
@@ -28,7 +51,8 @@ def group_sb(group, true_cat, obs_cat, link_type='ellipse'):
     group : sequence
         ``[true_rows, lsst_rows]``: rows of the group members in the true and in the LSST catalog.
     true_cat : pandas.DataFrame
-        True catalog with ``ra``, ``dec``, ``size_true``, ``size_minor_true``, ``position_angle_true`` and ``mag_i``.
+        True catalog with ``ra``, ``dec``, ``size_true``, ``size_minor_true``, ``position_angle_true`` and ``mag_i``,
+        with the angle in friendly's convention: pass it through `friendly_true_cat` first (`compute_Sb` does).
     obs_cat : pandas.DataFrame
         LSST catalog with ``ra``, ``dec``, ``x``, ``y``, the i-band moments, ``psf_fwhm_i``, ``mag_i_cModel`` and
         ``blendedness``.
@@ -119,7 +143,8 @@ def compute_Sb(groups, true_cat, obs_cat, link_type='ellipse', Sb_col_name_in_ob
     groups : list
         Groups ``[true_rows, lsst_rows]``.
     true_cat : pandas.DataFrame
-        True catalog (see `group_sb`).
+        True catalog (see `group_sb`), with ``position_angle_true`` in the copaings convention: it is converted for
+        friendly by `friendly_true_cat`.
     obs_cat : pandas.DataFrame
         LSST catalog (see `group_sb`). Modified in place: the entropy goes to the column `Sb_col_name_in_obs_cat`,
         the purity to the column ``purity`` and the flag (see `group_sb`) to `flag_col_name_in_obs_cat`.
@@ -130,6 +155,7 @@ def compute_Sb(groups, true_cat, obs_cat, link_type='ellipse', Sb_col_name_in_ob
     flag_col_name_in_obs_cat : str, default 'sb_flag'
         Column of `obs_cat` that receives the flag.
     """
+    true_cat = friendly_true_cat(true_cat)
     rows, sb, purity, flags = [], [], [], []
     with np.errstate(invalid='ignore', divide='ignore'):  # undefined ellipses (NaN moments) give NaN, not an error
         for group in tqdm(groups, file=sys.stderr):

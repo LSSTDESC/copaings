@@ -88,8 +88,9 @@ class EllipseCache:
     def true_params(self, true_rows, lsst_rows, big=False):
         """Ellipses of the true objects of one group, in the LSST pixel frame.
 
-        Same as friendly's ``deg2pix`` followed by ``ab2AB``: the axes are broadened by the PSF and the position angle
-        is converted to the pixel frame.
+        Same as friendly's ``deg2pix`` followed by ``ab2AB``: the axes are broadened by the PSF. The angle is
+        ``position_angle_true`` itself, which is already in the frame of the LSST ``x``, ``y``. friendly's
+        ``270 - angle`` is for DC2 truth catalogs.
 
         * Normal group: the objects are placed relative to the first LSST object of the group and use its PSF.
         * Big group (spanning arcminutes): they are placed in the common LSST frame and use the PSF of their
@@ -125,8 +126,10 @@ class EllipseCache:
 
         a = np.sqrt((self.tsize[t] / 3600) ** 2 + psf ** 2) * 3600 / self.ps
         b = np.sqrt((self.tminor[t] / 3600) ** 2 + psf ** 2) * 3600 / self.ps
-        theta = 270 - self.tpa[t]
-        theta = np.where(theta > 180, theta - 180, theta)
+        # position_angle_true is already the angle of the major axis in the frame of x, y (from +x, towards decreasing
+        # RA, to +y, towards +Dec; see catalogs.build_euclid and build_hst). friendly's deg2pix uses 270 - angle, the
+        # convention of its DC2 truth catalogs, which here would give the mirror image of every true ellipse.
+        theta = np.mod(self.tpa[t], 180)
 
         if big and self.abs_frame is not None:
             ra0, dec0 = self.abs_frame

@@ -274,6 +274,26 @@ def build_lsst(case, raw):
     # for about 8% of the objects at i = 22-25, mostly large galaxies whose unforced i-band centroid ended more than
     # 1 pixel from the detection peak (SdssCentroid maxDistToPeak), which flags the PSF flux and so the extendedness.
     df = df[df['i_extendedness'] != 0].reset_index(drop=True)
+    return _finish_lsst(case, df, has_xy)
+
+
+def _finish_lsst(case, df, has_xy):
+    """Last steps shared by the butler and mdet LSST catalogs: pixel frame, ellipticity, magnitudes.
+
+    Parameters
+    ----------
+    case : Case
+        Uses `common_frame_xy` and `lsst_pixel_scale`.
+    df : pandas.DataFrame
+        Catalog with the internal column names, fresh RangeIndex.
+    has_xy : bool
+        Whether ``x``, ``y`` are per-tract pixel positions (kept as ``x_tract``, ``y_tract``).
+
+    Returns
+    -------
+    pandas.DataFrame
+        `df` with ``x``, ``y``, ``e1``, ``e2``, ``ellipticity`` and ``{b}_cModel_mag`` added.
+    """
     if has_xy:
         df["x_tract"], df["y_tract"] = df["x"], df["y"]
     if case.common_frame_xy or not has_xy:
@@ -291,6 +311,143 @@ def build_lsst(case, raw):
         for b in "ugrizy":
             df[f"{b}_cModel_mag"] = nJy2mag(df[f"{b}_cModelFlux"])
     return df
+
+
+# ----------------------------------------------------------------------------- LSST, from lsst-mdet
+MDET_COLUMNS = ['mcal_step', 'cell_i', 'cell_j', 'obj_id', 'flags', 'g_flags', 'is_primary', 'ra', 'dec', 's2n', 'g1', 'g2',
+                'T', 'psf_T', 'mfrac', 'rmi', 'imz', 'flux_r', 'flux_i', 'flux_z', 'flux_err_r', 'flux_err_i', 'flux_err_z']
+
+
+def mdet_keep(cat, selection):
+    """Rows of an lsst-mdet catalog that enter the matching.
+
+    Parameters
+    ----------
+    cat : dict-like
+        Columns of the ``cat`` HDU.
+    selection : {'primary', 'shape', 'des_y6', 'none'}
+        ``is_primary`` (removes the cell and tract overlap duplicates) is always required. ``'none'``: nothing more.
+        ``'primary'``: also ``flags == 0``. ``'shape'``: those plus ``g_flags == 0`` (a shape exists, so the
+        ellipse is defined; no cut on S/N or size, so faint and small objects still count as neighbours). ``'des_y6'``:
+        those plus ``s2n > 10``, ``T / psf_T > 0.5``, ``T < 20``, ``mfrac < 0.1``, ``|r-i| < 5``, ``|i-z| < 5`` and the magnitude
+        cuts ``r < 26.5``, ``i < 24.7``, ``z < 25.6`` (DES Y6 metadetection cuts as far as the columns allow, as in the
+        mdet shear tests; a NaN fails a cut). ``'none'``: every primary row.
+
+    Returns
+    -------
+    numpy.ndarray
+        Boolean mask.
+    """
+    if selection not in ('primary', 'shape', 'des_y6', 'none'):
+        raise ValueError("mdet_selection must be 'primary', 'shape', 'des_y6' or 'none'")
+    keep = np.asarray(cat['is_primary']).astype(bool)  # always: removes the cell / tract overlap duplicates
+    if selection == 'none':
+        return keep
+    keep &= np.asarray(cat['flags']) == 0
+    if selection == 'primary':
+        return keep
+    keep &= np.asarray(cat['g_flags']) == 0
+    if selection == 'shape':
+        return keep
+    with np.errstate(invalid='ignore', divide='ignore'):
+        mag = lambda f: 31.4 - 2.5 * np.log10(np.where(f > 0, f, np.nan))  # noqa: E731  nJy -> AB
+        keep &= np.asarray(cat['s2n']) > 10
+        keep &= np.asarray(cat['T']) / np.asarray(cat['psf_T']) > 0.5
+        keep &= np.asarray(cat['T']) < 20
+        keep &= np.asarray(cat['mfrac']) < 0.1
+        keep &= np.abs(np.asarray(cat['rmi'])) < 5
+        keep &= np.abs(np.asarray(cat['imz'])) < 5
+        keep &= mag(np.asarray(cat['flux_r'])) < 26.5
+        keep &= mag(np.asarray(cat['flux_i'])) < 24.7
+        keep &= mag(np.asarray(cat['flux_z'])) < 25.6
+    return keep
+
+
+def mdet_files(case):
+    """Patch files of the case: ``(tract, patch, path)`` for every finished patch of `tracts` (and `mdet_patches`)."""
+    import glob
+    import os
+    out = []
+    for tract in case.tracts:
+        for f in sorted(glob.glob(os.path.join(case.mdet_dir, f'{tract:05d}', f'{tract:05d}-*-mdet.fits'))):
+            patch = int(os.path.basename(f).split('-')[1])
+            if not case.mdet_patches or patch in case.mdet_patches:
+                out.append((tract, patch, f))
+    return out
+
+
+def build_lsst_mdet(case):
+    """Build the LSST catalog from lsst-mdet patch files, with the same columns as `build_lsst`.
+
+    One row per selected object of the metacal step `mdet_step` (see `mdet_keep`). The ngmix fit gives no observed
+    moments, so they are rebuilt for the reconvolved image: the galaxy (``T``, ``g1``, ``g2``) plus the round target
+    PSF (``psf_T``), with ``T = Ixx + Iyy`` in arcsec2 and the distortion ``e = 2 g / (1 + g^2)``. ``psf_fwhm_i`` is the
+    FWHM of the target PSF. Fluxes are the exp-model fluxes in r, i, z (nJy), used as ``{b}_cModelFlux``: u, g and y are
+    absent (NaN). ``i_blendedness`` is NaN. Objects with a failed shape (``g_flags != 0``) get NaN moments (the overlap
+    test then treats them like friendly does for undefined moments).
+
+    Extra columns identify the object in the mdet files: ``tract_id``, ``patch``, ``cell_i``, ``cell_j``, ``obj_id``
+    (object ids are per cell), and ``s2n``, ``T``, ``psf_T``, ``g1``, ``g2``, ``mfrac`` are kept as ``mdet_<name>``.
+
+    Parameters
+    ----------
+    case : Case
+        Uses `mdet_dir`, `tracts`, `mdet_patches`, `mdet_step`, `mdet_selection`, `lsst_pixel_scale`.
+
+    Returns
+    -------
+    pandas.DataFrame
+
+    Raises
+    ------
+    RuntimeError
+        If no patch file is found or no object is selected.
+    ImportError
+        If ``rustfits`` is not available (source the LSST stack, like for the butler).
+    """
+    import rustfits  # in the LSST stack; the files of lsst-mdet are written with it
+    files = mdet_files(case)
+    if not files:
+        raise RuntimeError(f'no mdet files for tracts {case.tracts} in {case.mdet_dir}')
+    parts = []
+    for tract, patch, path in files:
+        with rustfits.FITS(path) as f:  # lsst-mdet writes compressed columns that astropy cannot read
+            d = f['cat'].read(columns=MDET_COLUMNS)
+        step = np.asarray(d['mcal_step']).astype(str)
+        cat = {c: np.asarray(d[c]) for c in MDET_COLUMNS}
+        keep = (step == case.mdet_step) & mdet_keep(cat, case.mdet_selection)
+        part = native_endian(pd.DataFrame({c: v[keep] for c, v in cat.items() if c != 'mcal_step'}))
+        part['tract_id'], part['patch'] = tract, patch
+        parts.append(part)
+    m = pd.concat(parts, ignore_index=True)
+    if len(m) == 0:
+        raise RuntimeError('no object selected in the mdet files')
+    print(f'mdet: {len(files)} patches, {len(m):,} objects (step {case.mdet_step}, selection {case.mdet_selection})')
+
+    s2 = case.lsst_pixel_scale**2
+    g = np.hypot(m['g1'], m['g2'])
+    k = 2 / (1 + g**2)  # distortion e = k g
+    e1, e2 = k * m['g1'], k * m['g2']
+    T_obs = m['T'] + m['psf_T']  # arcsec2, reconvolved image
+    df = pd.DataFrame({
+        'ra': m['ra'].astype(float), 'dec': m['dec'].astype(float),
+        'Ixx_pixel_i': (T_obs + e1 * m['T']) / 2 / s2,
+        'Iyy_pixel_i': (T_obs - e1 * m['T']) / 2 / s2,
+        'Ixy_pixel_i': e2 * m['T'] / 2 / s2,
+        'psf_fwhm_i': 2 * np.sqrt(2 * np.log(2)) * np.sqrt(m['psf_T'] / 2),
+        'i_blendedness': np.nan, 'r_blendedness': np.nan, 'g_blendedness': np.nan,
+        'i_extendedness': 1.0,
+    })
+    for b in 'ugrizy':
+        df[f'{b}_cModelFlux'] = m[f'flux_{b}'].astype(float) if f'flux_{b}' in m else np.nan
+    for b in 'irz':
+        df[f'{b}_cModelFluxErr'] = m[f'flux_err_{b}'].astype(float)
+    for c in ('tract_id', 'patch', 'cell_i', 'cell_j', 'obj_id'):
+        df[c] = m[c].values
+    for c in ('s2n', 'T', 'psf_T', 'g1', 'g2', 'mfrac'):
+        df[f'mdet_{c}'] = m[c].values
+    df.loc[m['g_flags'].values != 0, ['Ixx_pixel_i', 'Iyy_pixel_i', 'Ixy_pixel_i']] = np.nan
+    return _finish_lsst(case, df, has_xy=False)
 
 
 # ----------------------------------------------------------------------------- Euclid
@@ -431,6 +588,13 @@ def build_euclid(case, lsst):
         ``position_angle_true`` [deg], ``size_true`` and ``size_minor_true`` (semi-major / semi-minor axis [arcsec]),
         ``ellipticity``, ``e1``, ``e2``, ``vis_flux`` and ``vis_fluxErr`` (1-FWHM aperture flux [nJy]), ``vis_mag``,
         ``vis_magErr``, ``is_extended``.
+
+    Notes
+    -----
+    ``position_angle_true`` = ``POSITION_ANGLE`` (east of north) + 90 is the angle of the major axis from +x to +y in the
+    frame of the LSST ``x``, ``y`` (x towards decreasing RA, y towards +Dec), the frame of the LSST pixel moments:
+    ``e1``, ``e2`` are comparable with the LSST ones, and the overlap test and the S_b graphs draw the ellipse at that
+    angle (checked against the moments measured on DP2 coadd pixels: median difference 1-2 deg).
     """
     files = euclid_files(case)
     pix = [
@@ -525,6 +689,7 @@ def build_hst(case):
         ``dec`` [deg], ``size_true`` and ``size_minor_true`` (semi-major / semi-minor axis [arcsec]),
         ``position_angle_true`` [deg], ``ellipticity``, ``e1``, ``e2``, ``F814_FLUX`` and ``F814_FLUXERR`` [nJy],
         ``F814_MAG``, ``F814_MAGERR``, plus ``class_star``, ``flux_radius`` and ``fwhm_image`` (HLF also ``x``, ``y``).
+        ``position_angle_true`` (-theta of SExtractor) is in the same convention as for Euclid (see `build_euclid`).
     """
     df = (
         _read_hst_cosmos_acs(case.hst_file)
@@ -783,12 +948,17 @@ def assemble(case):
         """Apply `sky_box` then `sky_circle`."""
         return in_circle(in_box(df))
 
-    raw = fetch_lsst_raw(case)
-    lsst_all = lsst_all_radec(
-        case, raw
-    )  # whole footprint, before the sky cuts (sky maps)
-    lsst = crop(build_lsst(case, raw))
-    del raw
+    if case.source == "mdet":
+        lsst = build_lsst_mdet(case)
+        lsst_all = lsst[["ra", "dec"]].copy()  # whole footprint, before the sky cuts (sky maps)
+        lsst = crop(lsst)
+    else:
+        raw = fetch_lsst_raw(case)
+        lsst_all = lsst_all_radec(
+            case, raw
+        )  # whole footprint, before the sky cuts (sky maps)
+        lsst = crop(build_lsst(case, raw))
+        del raw
     trues = {}
     if "Euclid" in case.telescopes:
         trues["Euclid"] = crop(

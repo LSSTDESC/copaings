@@ -444,16 +444,23 @@ def magfit(case):
         li, y = li[ok], y[ok]
         block = 0.5 if len(y) > 200_000 else 0.03  # HST sits in one small field
         cols = _usable_columns(X_all[li])
-        if len(cols) < len(names):
+        if len(cols) < len(names) and not case.tree_from:
             dropped = []
             for j in range(len(names)):
                 if j not in cols:
                     dropped.append(names[j])
             print(f'{tel}: features dropped (all-NaN or constant in the training pairs): {dropped}')
-        X_train = X_all[li][:, cols]
-        ra_train = _f64(lsst['ra'].values[li])
-        dec_train = _f64(lsst['dec'].values[li])
-        model, metrics = _fit_tree(X_train, y, ra_train, dec_train, block)
+        if case.tree_from:  # same predictor as another case (e.g. the sheared mdet steps use the no-shear trees)
+            with open(os.path.join(case.tree_from, 'catalogs', f'{tel.lower()}_tree.pkl'), 'rb') as f:
+                ref = pickle.load(f)
+            model, metrics = ref['model'], {'tree_from': case.tree_from}
+            cols = [names.index(n) for n in ref['features']]
+            print(f'{tel}: trees reused from {case.tree_from}, features {ref["features"]}')
+        else:
+            X_train = X_all[li][:, cols]
+            ra_train = _f64(lsst['ra'].values[li])
+            dec_train = _f64(lsst['dec'].values[li])
+            model, metrics = _fit_tree(X_train, y, ra_train, dec_train, block)
         col = TRUE_MAG_COL_IN_LSST[tel]
         pred = model.predict(X_all[:, cols])
         pred[~np.isfinite(X_all[:, 0])] = np.nan  # no i-band magnitude, no prediction
