@@ -105,8 +105,8 @@ read those files, never the butler.
 
 ### S_b conventions (`lsst_sb.parquet`)
 
-For each true survey `<tel>` (`Euclid`, `HST`), `blending_entropy_<tel>` is a number only where the entropy is defined and
-NaN elsewhere. The column `sb_flag_<tel>` says which case each object is in:
+For each true survey `<tel>` (`Euclid`, `HST`), `blending_entropy_<tel>` is >= 0 where the entropy is defined, -9999 for the
+objects of a group where friendly cannot compute it (friendly returns -1), and NaN elsewhere. The column `sb_flag_<tel>` says which case each object is in:
 
 | `sb_flag_<tel>` | S_b | meaning |
 |---|---|---|
@@ -115,8 +115,8 @@ NaN elsewhere. The column `sb_flag_<tel>` says which case each object is in:
 | `out_footprint` | NaN | outside the footprint of the survey (Euclid: convex hull; HST: no HST galaxy within `hst_footprint_radius`) |
 | `no_fof_match` | NaN | in the footprint, but no galaxy of the survey within the FoF linking length |
 | `no_ellipse_overlap` | NaN | in a FoF group, but its ellipse overlaps no galaxy |
-| `obj_only_neighbours` | NaN | in a group, but overlaps only other LSST objects, no galaxy |
-| `zero_overlap` | NaN | in a group, touches galaxies but every overlap area is 0 |
+| `obj_only_neighbours` | -9999 | in a group, but overlaps only other LSST objects, no galaxy |
+| `zero_overlap` | -9999 | in a group, touches galaxies but every overlap area is 0 |
 | `failed` | NaN | the computation failed (e.g. missing magnitude); a warning is printed |
 
 `purity_<tel>` is NaN for the objects in no group (`out_footprint`, `no_fof_match`, `no_ellipse_overlap`).

@@ -325,4 +325,9 @@ def initial(tel_name):
 TRUE_MAG_COL_IN_LSST = {"Euclid": "vis_mag", "HST": "F814_MAG"}
 # Column of the true catalog holding its own magnitude
 TRUE_MAG_COL = {"Euclid": "vis_mag", "HST": "F814_MAG"}
+
+# S_b of the LSST objects of a group for which friendly cannot compute an entropy (friendly returns -1): the object
+# overlaps only other LSST objects, or every overlap area with a galaxy is 0 (flags 'obj_only_neighbours' and
+# 'zero_overlap'). The other undefined cases (no group, failed computation) stay NaN.
+SB_UNDEFINED = -9999.0
 TRUE_MAGERR_COL = {"Euclid": "vis_magErr", "HST": "F814_MAGERR"}

@@ -6,6 +6,7 @@ import pytest
 from copaings import deps
 
 deps.add_friendly_to_path()
+from copaings.config import SB_UNDEFINED  # noqa: E402
 from copaings.sb_core import compute_Sb  # noqa: E402
 
 PS = 0.2
@@ -27,10 +28,15 @@ def _cats():
 
 
 def _check_written(lsst, rows):
-    # every object of the group gets a flag; S_b is a number exactly when the flag is 'computed'
+    # every object of the group gets a flag; S_b >= 0 exactly when the flag is 'computed',
+    # -9999 when friendly gave -1, NaN when the computation failed
     flag = lsst.loc[rows, 'sb_flag']
+    sb = lsst.loc[rows, 'sb']
     assert flag.notna().all()
-    assert (np.isfinite(lsst.loc[rows, 'sb']) == (flag == 'computed')).all()
+    assert ((sb >= 0) == (flag == 'computed')).all()
+    no_entropy = (flag == 'obj_only_neighbours') | (flag == 'zero_overlap')
+    assert ((sb == SB_UNDEFINED) == no_entropy).all()
+    assert (sb.isna() == (flag == 'failed')).all()
     assert (flag == 'computed').any()
 
 
@@ -85,6 +91,6 @@ def test_group_sb_flags(monkeypatch):
     monkeypatch.setattr(sb_core.ellipses, 'ellipse_parameters', lambda *a, **k: pd.DataFrame())
     monkeypatch.setattr(sb_core.graphs, 'NetworkX_graph', lambda *a, **k: G)
     res = sb_core.group_sb(None, None, None)
-    assert np.isnan(res['o1'][0]) and res['o1'][2] == 'zero_overlap'
+    assert res['o1'][0] == SB_UNDEFINED and res['o1'][2] == 'zero_overlap'
     assert res['o2'][0] == 0 and res['o2'][2] == 'computed'
-    assert np.isnan(res['o3'][0]) and res['o3'][2] == 'obj_only_neighbours'
+    assert res['o3'][0] == SB_UNDEFINED and res['o3'][2] == 'obj_only_neighbours'

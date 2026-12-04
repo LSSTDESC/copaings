@@ -12,6 +12,7 @@ import pandas as pd
 from tqdm import tqdm
 
 from . import deps
+from .config import SB_UNDEFINED
 
 deps.add_friendly_to_path()
 import friendly.ellipses as ellipses  # noqa: E402
@@ -38,12 +39,12 @@ def group_sb(group, true_cat, obs_cat, link_type='ellipse'):
     -------
     dict
         ``{lsst_row: (entropy, purity, flag)}`` for the LSST objects of the group. friendly gives -1 when the entropy
-        cannot be computed; here it becomes NaN and `flag` says why:
+        cannot be computed; here it becomes `SB_UNDEFINED` (-9999) and `flag` says why:
 
         * ``'computed'``: entropy >= 0;
-        * ``'obj_only_neighbours'``: the object overlaps only LSST objects of the group, no galaxy;
-        * ``'zero_overlap'``: the object touches galaxies, but every overlap area is 0;
-        * ``'failed'``: friendly gave NaN (e.g. undefined ellipse or missing magnitude).
+        * ``'obj_only_neighbours'``: the object overlaps only LSST objects of the group, no galaxy (-9999);
+        * ``'zero_overlap'``: the object touches galaxies, but every overlap area is 0 (-9999);
+        * ``'failed'``: friendly gave NaN (e.g. undefined ellipse or missing magnitude); the entropy stays NaN.
     """
     gal_infos = ellipses.ellipse_infos(group, true_cat, obs_cat, dc2_type='galaxy')
     obj_infos = ellipses.ellipse_infos(group, true_cat, obs_cat, dc2_type='object')
@@ -66,7 +67,7 @@ def group_sb(group, true_cat, obs_cat, link_type='ellipse'):
         if s == -1:
             touches_galaxy = any(G.nodes[c]['galaxy'] for c in G.adj[node])
             flag = 'zero_overlap' if touches_galaxy else 'obj_only_neighbours'
-            s = np.nan
+            s = SB_UNDEFINED
         elif np.isfinite(s):
             flag = 'computed'
         else:

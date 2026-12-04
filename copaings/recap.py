@@ -293,7 +293,7 @@ def _sb_section(res):
     lines += _table(header, rows)
     lines.append("% of all LSST objects (first row) or of the objects with S_b defined (others).")
     lines.append("")
-    lines.append("`sb_flag` (% of all LSST objects; S_b is NaN except for `computed` and `one_to_one`):")
+    lines.append("`sb_flag` (% of all LSST objects; S_b is -9999 for `obj_only_neighbours` and `zero_overlap`, NaN for the other flags except `computed` and `one_to_one`):")
     lines.append("")
     rows = []
     for flag in SB_FLAGS:

@@ -21,7 +21,7 @@ import pandas as pd
 from tqdm import tqdm
 
 from . import catalogs, color_fit, deps
-from .config import TRUE_MAG_COL, TRUE_MAG_COL_IN_LSST, TRUE_MAGERR_COL, initial
+from .config import SB_UNDEFINED, TRUE_MAG_COL, TRUE_MAG_COL_IN_LSST, TRUE_MAGERR_COL, initial
 
 
 # ----------------------------------------------------------------------------- io helpers
@@ -564,8 +564,9 @@ def sb(case, tel, task_id, n_tasks):
 def sb_merge(case, n_tasks):
     """Stage `sb_merge`: assemble the entropy and purity of every LSST object.
 
-    ``blending_entropy_<tel>`` is a number only where the entropy is defined, NaN elsewhere. The column
-    ``sb_flag_<tel>`` says which case each object is in:
+    ``blending_entropy_<tel>`` is >= 0 where the entropy is defined, -9999 (`SB_UNDEFINED`) for the objects of a
+    group where friendly cannot compute it (friendly's -1), NaN elsewhere. The column ``sb_flag_<tel>`` says which
+    case each object is in:
 
     ==========================  =========  ==========================================================================
     ``sb_flag_<tel>``           S_b        meaning
@@ -575,14 +576,15 @@ def sb_merge(case, n_tasks):
     ``'out_footprint'``         NaN        outside the footprint of the survey (``in_<survey>_footprint`` False)
     ``'no_fof_match'``          NaN        in the footprint, no galaxy of the survey within the FoF linking length
     ``'no_ellipse_overlap'``    NaN        in a FoF group, but its ellipse overlaps no galaxy (dropped by `eot`)
-    ``'obj_only_neighbours'``   NaN        in a group, but overlaps only other LSST objects, no galaxy
-    ``'zero_overlap'``          NaN        in a group, touches galaxies but every overlap area is 0
+    ``'obj_only_neighbours'``   ``-9999``  in a group, but overlaps only other LSST objects, no galaxy
+    ``'zero_overlap'``          ``-9999``  in a group, touches galaxies but every overlap area is 0
     ``'failed'``                NaN        in a group, computation failed (e.g. missing magnitude); reported as a warning
     ==========================  =========  ==========================================================================
 
     ``purity_<tel>`` is NaN for the objects in no group (the first three NaN cases).
 
-    Parts written before the flag existed are read too: their -1 values become NaN with ``'obj_only_neighbours'``.
+    The -9999 is set from the flag, so parts written when these cases were NaN give -9999 too. Parts written before
+    the flag existed are read as well: their -1 values get ``'obj_only_neighbours'``.
 
     Parameters
     ----------
@@ -633,7 +635,6 @@ def sb_merge(case, n_tasks):
         else:  # parts written before the flag existed: friendly's -1 = only LSST neighbours
             part_flag = np.where(part_sb == -1, 'obj_only_neighbours',
                                  np.where(np.isfinite(part_sb), 'computed', 'failed')).astype(object)
-            part_sb[part_sb == -1] = np.nan
 
         sb = np.full(N, np.nan)
         pur = np.full(N, np.nan)
@@ -642,6 +643,9 @@ def sb_merge(case, n_tasks):
         pur[parts.index.values] = parts[pcol].values
         flag[parts.index.values] = part_flag
         sb[in_one], pur[in_one], flag[in_one] = 0.0, 1.0, 'one_to_one'
+        # in a group, but friendly cannot compute the entropy (friendly's -1)
+        no_entropy = (flag == 'obj_only_neighbours') | (flag == 'zero_overlap')
+        sb[no_entropy] = SB_UNDEFINED
 
         # objects in no group: why?
         none = ~(in_one | in_other)

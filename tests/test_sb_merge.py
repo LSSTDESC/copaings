@@ -1,4 +1,4 @@
-"""sb_merge conventions: 0 for 1-1 groups, NaN + a flag when the entropy is not defined."""
+"""sb_merge conventions: 0 for 1-1 groups, -9999 or NaN + a flag when the entropy is not defined."""
 import json
 import pickle
 
@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 
 from copaings import stages
-from copaings.config import Case
+from copaings.config import SB_UNDEFINED, Case
 
 
 def test_conventions(tmp_path):
@@ -28,7 +28,7 @@ def test_conventions(tmp_path):
     assert s[0] == 0 and p[0] == 1 and f[0] == 'one_to_one'
     assert s[1] == 0.4 and s[2] == 0.1 and f[1] == f[2] == 'computed'
     assert np.isnan(s[3]) and f[3] == 'failed'
-    assert np.isnan(s[7]) and f[7] == 'obj_only_neighbours'
+    assert s[7] == SB_UNDEFINED and f[7] == 'obj_only_neighbours'  # NaN in the part: set from the flag
     rest = [4, 5, 6, 8, 9]  # in no group
     assert np.all(np.isnan(s[rest])) and np.all(np.isnan(p[rest]))
     assert np.all(f[rest] == 'no_ellipse_overlap')  # no FoF file and no footprint column here
@@ -64,5 +64,5 @@ def test_old_parts_without_flag(tmp_path):
 
     stages.sb_merge(case, n_tasks=1)
     out = pd.read_parquet(case.path('lsst_sb.parquet'))
-    assert out['blending_entropy_Euclid'][0] == 0.3 and np.isnan(out['blending_entropy_Euclid'][1])
+    assert out['blending_entropy_Euclid'][0] == 0.3 and out['blending_entropy_Euclid'][1] == SB_UNDEFINED
     assert out['sb_flag_Euclid'].tolist()[:2] == ['computed', 'obj_only_neighbours']
